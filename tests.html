@@ -2813,6 +2813,55 @@ test('film: without shots, the rough cut cannot be saved, and says why', async (
   ok($('saveCut'), 'a button in the Film tab opens this');
 });
 
+function camAt(i, x, z, h = 5) { app(`shots[${i}].view = { yaw: 0, pitch: 0, dist: 1, target: [${x}, ${h}, ${z - 1}] }`); }
+async function spotSetup() {   // five shots: 1 and 3 from in front, 2 and 4 from stage left, 5 from in front but up high
+  await frameSetup();
+  for (let i = 1; i < 5; i++) { app('seek(shotsEnd())'); click('addShot'); }
+  camAt(0, 0, 20); camAt(1, 12, 0); camAt(2, 1, 19); camAt(3, 12.5, 1); camAt(4, 0, 20, 12);
+  app('showShots()');
+}
+test('film: the shooting order puts shots from the same camera spot together, named by where the spot is', async () => {
+  await spotSetup();
+  const spots = [...D.querySelectorAll('#shootList .spot')]; eq(spots.length, 3, 'three spots');
+  const shotsIn = sp => [...sp.querySelectorAll('.shootrow')].map(r => r.dataset.shot).join();
+  eq(spots.map(shotsIn).join(' | '), [[1, 3], [2, 4], [5]].map(g => g.map(n => app(`shots[${n - 1}].id`)).join()).join(' | '), 'grouped, in edit order');
+  const head = i => spots[i].querySelector('.spothead').textContent;
+  ok(head(0).includes('Spot A') && head(0).includes('in front of the stage') && head(0).includes('5 ft high'), head(0));
+  ok(head(1).includes('Spot B') && head(1).includes('stage left'), head(1));
+  ok(head(2).includes('Spot C') && head(2).includes('12 ft high'), head(2));
+  ok(spots[0].querySelector('.shootrow').textContent.includes('Shot 1'), 'rows say the shot number');
+  ok($('shootCount').textContent.includes('0 of 5 filmed'), $('shootCount').textContent);
+});
+test('film: tick shots off once filmed; the ticks are kept with the dance', async () => {
+  await spotSetup();
+  const box = n => D.querySelector(`#shootList .shootrow[data-shot="${app(`shots[${n - 1}].id`)}"] input[type=checkbox]`);
+  set(box(3), true); set(box(5), true);
+  eq(app('shots.map(s => !!s.filmed).join()'), 'false,false,true,false,true');
+  ok($('shootCount').textContent.includes('2 of 5 filmed'), $('shootCount').textContent);
+  ok(shotCards()[2].textContent.includes('Filmed'), 'the shot card says so too');
+  await loadApp(); click('tabFilmBtn');
+  eq(app('shots.map(s => !!s.filmed).join()'), 'false,false,true,false,true', 'kept after the page closes');
+  ok(box(3).checked && !box(1).checked);
+});
+test('film: the printout has the shooting order, with ticked boxes for shots already filmed', async () => {
+  await spotSetup(); W.print = () => {};
+  set(D.querySelector(`#shootList .shootrow[data-shot="${app('shots[1].id')}"] input`), true);
+  click('printShotsBtn');
+  const page = D.querySelector('#printArea .shootorder'); ok(page, 'a shooting order page');
+  eq(page.querySelectorAll('.spot').length, 3); eq(page.querySelectorAll('.tick').length, 5); eq(page.querySelectorAll('.tick.done').length, 1, 'filmed ones ticked');
+  ok(page.textContent.includes('Spot B'));
+  ok(D.querySelectorAll('#printArea .ppage:not(.shootorder) table.shotlist .tick.done').length === 1, 'and in the shot list');
+});
+
+test('film: two camera spots that sound the same also say how far from center each one is', async () => {
+  await frameSetup(); app('seek(shotsEnd())'); click('addShot');
+  camAt(0, -10, -2); camAt(1, -10, 3); app('showShots()');
+  const heads = [...D.querySelectorAll('#shootList .spothead')].map(h => h.textContent); eq(heads.length, 2);
+  ok(heads[0] !== heads[1], heads.join(' / '));
+  ok(heads[0].includes('10 ft toward stage right') && heads[0].includes('2 ft upstage'), heads[0]);
+  ok(heads[1].includes('3 ft downstage'), heads[1]);
+});
+
 // ---------- run ----------
 (async () => {
   const lines = []; let failed = 0;
