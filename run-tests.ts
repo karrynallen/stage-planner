@@ -39,7 +39,7 @@ try {
     ws!.send(JSON.stringify({ id, method: "Runtime.evaluate", params: { expression } }));
   });
 
-  const end = Date.now() + 5 * 60 * 1000;
+  const end = Date.now() + 9 * 60 * 1000;
   let title = "";
   while (Date.now() < end) {
     title = await evaluate("document.title");
@@ -47,7 +47,7 @@ try {
     await sleep(300);
   }
   const out = await evaluate("document.getElementById('out').textContent");
-  console.log(out || "The tests did not finish in 5 minutes.");
+  console.log(out && title ? out : "The tests did not finish in 9 minutes. Stuck on: " + await evaluate("window.running")); if (!(title === "PASSED" || title === "FAILED")) console.log("Stuck on: " + await evaluate("window.running") + "\n" + out);
   code = title === "PASSED" ? 0 : 1;
   ws.close();
 } finally {

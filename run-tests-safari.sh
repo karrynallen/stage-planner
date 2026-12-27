@@ -13,4 +13,6 @@ while (!/RESULT/.test(document.getElementById('out').textContent)) {
 }
 window.__r = document.getElementById('out').textContent;
 JS
-"$T/run" "$PWD/tests.html" "$T/s.js" | tail -1 | jq -r .
+# Safari's engine all but stops while the screen is asleep, so wake it and keep it awake while the tests run
+caffeinate -u -t 2
+caffeinate -d -i "$T/run" "$PWD/tests.html" "$T/s.js" | tail -1 | jq -r .

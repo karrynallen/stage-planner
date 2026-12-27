@@ -14,3 +14,5 @@ id_ed25519*
 *secret*
 .claude/settings.local.json
 *.stageplan
+# notes holding a service key, kept on this computer only
+mewzek-*.md

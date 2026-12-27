@@ -2573,7 +2573,7 @@ test('film: a shot takes its picture from the 3D view, and Go goes back to that 
   const s = app('shots[0]'); ok(/^data:image\/jpeg;base64,/.test(s.pic), 'a picture'); ok(s.pic.length < 80000, `small (${s.pic.length})`);
   ok(shotCards()[0].querySelector('img.sthumb').src.startsWith('data:image/jpeg'), 'shown on the card');
   ok(s.view && s.view.dist > 0 && s.view.target.length === 3, 'remembers where the camera was');
-  app('S3D.yaw = 1.2; S3D.dist = 20; renderNow(); seek(20)');
+  click('tabStageBtn'); app('S3D.yaw = 1.2; S3D.dist = 20; renderNow(); seek(20)'); click('tabFilmBtn');
   click(shotField(0, 'sgo')); near(app('S3D.yaw'), s.view.yaw, 1e-6, 'back to the view'); near(app('S3D.dist'), s.view.dist, 1e-6); eq(app('position()'), s.time, 'at the start of the shot');
 });
 test('film: shots are kept after reopening and in dance files; undo takes one back; a new dance has none', async () => {
@@ -2590,6 +2590,50 @@ test('film: dances saved before the Film tab still open, with no shots', async (
   await freshApp(); const old = { app:'stage-planner', version:1, settings:{ danceName:'Old one' }, shape:'rect', dancers:[{ id:1, name:'A', color:'#e63946', x:0, y:0 }], nextId:2, props:[], formations:[], cues:[] };
   await openFile(JSON.stringify(old)); await waitFor(() => app('dancers.length') === 1);
   eq(app('shots.length'), 0); click('tabFilmBtn'); ok(!$('noShots').hidden);
+});
+
+const camPos = i => app(`shotCamera(shots[${i}]).pos`);   // where a shot's camera is: [x across, height, z toward the audience]
+const camAim = i => app(`shots[${i}].view.target`);
+test('film: the stage plan shows the shot camera and what it sees, only in the Film tab', async () => {
+  await filmSetup(); eq(D.querySelectorAll('#stage .shotcam').length, 0, 'no camera without a shot');
+  click('addShot'); eq(D.querySelectorAll('#stage .shotcam').length, 1, 'a camera'); eq(D.querySelectorAll('#stage .shotcone').length, 1, 'its view cone');
+  eq(D.querySelectorAll('#stage .shotaim').length, 1, 'a dot where it looks');
+  const p = camPos(0); ok(p[2] > 15, `starts out front, in the audience (${p})`);
+  click('tabStageBtn'); eq(D.querySelectorAll('#stage .shotcam').length, 0, 'not in other tabs');
+  click('tabFilmBtn'); app('seek(shotsEnd() + 1)'); eq(D.querySelectorAll('#stage .shotcam').length, 0, 'not after the last shot');
+});
+test('film: drag the camera anywhere, even among the dancers, and drag its dot to turn it; the 3D view looks through it', async () => {
+  await filmSetup(); click('addShot'); const c = app('center'), aim0 = camAim(0), h0 = camPos(0)[1];
+  drag(D.querySelector('#stage .shotcam'), c.x - 10, c.y + 3);
+  let p = camPos(0); near(p[0], -10, 0.3, 'moved across'); near(p[2], 3, 0.3, 'onto the stage, among the dancers'); near(p[1], h0, 0.01, 'same height');
+  eq(JSON.stringify(camAim(0)), JSON.stringify(aim0), 'still looking at the same spot');
+  drag(D.querySelector('#stage .shotaim'), c.x + 6, c.y - 4);
+  const a = camAim(0); near(a[0], 6, 0.3, 'turned to look across'); near(a[2], -4, 0.3, 'and upstage'); p = camPos(0); near(p[0], -10, 0.3, 'the camera stays put');
+  click('view3dBtn');
+  const cam = S3('[S3D.camera.position.x, S3D.camera.position.y, S3D.camera.position.z]'); near(cam[0], -10, 0.01); near(cam[1], h0, 0.01); near(cam[2], 3, 0.01);
+  const dir = S3('(() => { const d = new THREE.Vector3(); S3D.camera.getWorldDirection(d); return d.toArray(); })()');
+  const want = [a[0] - cam[0], a[1] - cam[1], a[2] - cam[2]], n = Math.hypot(...want);
+  near(dir[0], want[0] / n, 0.001, 'the 3D view looks where the camera points'); near(dir[2], want[2] / n, 0.001);
+});
+test('film: each shot has its own camera, lens and height', async () => {
+  await filmSetup(); click('addShot'); app('seek(4)'); click('addShot'); const c = app('center');
+  drag(D.querySelector('#stage .shotcam'), c.x + 12, c.y + 8); click('view3dBtn');
+  near(S3('S3D.camera.position.x'), 12, 0.01, "shot 2's camera");
+  app('seek(0)'); near(S3('S3D.camera.position.x'), camPos(0)[0], 0.01, "shot 1's camera"); ok(Math.abs(camPos(0)[0] - 12) > 1);
+  eq([...shotField(0, 'slens').options].map(o => o.textContent).join(', '), '18 mm (very wide), 24 mm (wide), 35 mm (normal), 50 mm, 85 mm (long), 135 mm (very long)');
+  eq(shotField(0, 'slens').value, '35'); near(S3('S3D.camera.fov'), 2 * Math.atan(12 / 35) * 180 / Math.PI, 0.01, 'a 35 mm lens');
+  set(shotField(0, 'slens'), '85'); near(S3('S3D.camera.fov'), 2 * Math.atan(12 / 85) * 180 / Math.PI, 0.01, 'a long lens sees less');
+  set(shotField(0, 'sheight'), 1); near(camPos(0)[1], 1, 0.01, 'down low, for a low angle'); near(S3('S3D.camera.position.y'), 1, 0.01);
+  click('tabStageBtn'); near(S3('S3D.camera.fov'), 35, 0.01, 'the usual 3D view outside the Film tab');
+});
+test('film: turning the 3D view in the Film tab moves that shot\'s camera; in other tabs it does not', async () => {
+  await filmSetup(); click('addShot'); click('view3dBtn'); const before = camPos(0);
+  const r = $('stage3d').getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
+  const ev = (t, cx, cy) => new W.PointerEvent(t, { bubbles:true, cancelable:true, clientX:cx, clientY:cy, pointerId:1, isPrimary:true });
+  $('stage3d').dispatchEvent(ev('pointerdown', x, y)); $('stage3d').dispatchEvent(ev('pointermove', x + 150, y)); $('stage3d').dispatchEvent(ev('pointerup', x + 150, y));
+  ok(Math.abs(camPos(0)[0] - before[0]) > 1, 'the shot camera moved'); const moved = camPos(0);
+  click('tabStageBtn'); $('stage3d').dispatchEvent(ev('pointerdown', x, y)); $('stage3d').dispatchEvent(ev('pointermove', x - 150, y)); $('stage3d').dispatchEvent(ev('pointerup', x - 150, y));
+  eq(JSON.stringify(camPos(0)), JSON.stringify(moved), 'not from another tab');
 });
 
 // ---------- run ----------
