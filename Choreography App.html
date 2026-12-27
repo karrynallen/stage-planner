@@ -407,11 +407,14 @@
     <datalist id="shotSections"></datalist>
     <ul id="shotList"></ul>
     <p class="hint" id="noShots">No shots yet.</p>
+    <button class="btn light" id="watchCut" title="Play the shots in order through the 3D view with the music, cutting on the counts">Watch the rough cut</button>
+    <button class="btn light" id="saveCut" title="Save the rough cut as a video with the music">Save the rough cut as a video</button>
     <button class="btn light" id="printShotsBtn" title="Print or save a PDF of the storyboard, the shot list and a floor plan of the cameras">Print the storyboard</button>
     <p class="hint">Plan a dance film shot by shot, in the order they will be edited. Each shot starts on a count and lasts a number of counts; the next shot starts where it ends. Give each part of the dance a section name, such as "Anna's solo".</p>
     <p class="hint">Shot sizes go from extreme wide (the whole space) to big close-up (a detail of the face or body).</p>
     <p class="hint">Each shot has its own camera. On the stage plan, the blue camera shows where it is and the shaded cone what it sees: drag the camera anywhere, even among the dancers, and drag the white dot to turn it. In the 3D view, you see through the camera of the shot the playhead is in; drag the 3D view to move that camera around, and scroll to move it closer. A longer lens sees less; a low camera height makes a low angle. Click a shot's picture button to take its picture.</p>
     <p class="hint">Camera moves: pick one under Camera, and set how far it goes under "Move by". A pan or tilt turns the camera where it stands; a dolly moves it in or back; track travels alongside; circle goes around who it looks at; crane rises or comes down; a zoom changes the lens. On the plan, a dashed line shows where the camera goes and an outline where it ends. Press Play to watch the shots one after another with the music. To change a moving shot, drag the 3D view: it goes to the shot's start first.</p>
+    <p class="hint">Rough cut: "Watch the rough cut" plays the shots one after another through their cameras, with the music, so you can see how the film will cut together. "Save the rough cut as a video" records it as a video file with the music, to watch or send.</p>
     <p class="hint">On the timeline, the blue row shows the shots. Tick "Can drop" on the shots to leave out if filming runs short of time.</p>
   </div>
 
@@ -719,6 +722,7 @@
     <select id="exportWhat">
       <option value="av" selected>Video with sound</option>
       <option value="video">Video only</option>
+      <option value="cut">Rough cut: the storyboard shots, with sound</option>
       <option value="audio">Sound only (all tracks mixed as you hear them)</option>
       <option value="page">A page anyone can open (the app with this dance inside)</option>
     </select>
@@ -2316,7 +2320,7 @@ $('printBtn').onclick = printDance;
 // ---------- export: video with sound, video only, sound only ----------
 // Sound files (WAV, MP3) are mixed straight from the tracks, faster than real time.
 // Videos and M4A sound are recorded as the dance plays, so they take as long as the dance.
-const EXPORT_TYPES = { av: ['mp4', 'mov', 'webm'], video: ['mp4', 'mov', 'webm'], audio: ['mp3', 'wav', 'm4a'], page: ['html'] };
+const EXPORT_TYPES = { av: ['mp4', 'mov', 'webm'], video: ['mp4', 'mov', 'webm'], cut: ['mp4', 'mov', 'webm'], audio: ['mp3', 'wav', 'm4a'], page: ['html'] };
 const TYPE_NAMES = { mp4: 'MP4', mov: 'MOV (QuickTime)', webm: 'WebM', mp3: 'MP3', wav: 'WAV', m4a: 'M4A', html: 'Web page (HTML)' };
 let lastExport = null, exportStopped = false, exporting = false;
 const pause = ms => new Promise(r => setTimeout(r, ms));
@@ -2349,9 +2353,11 @@ function fillExportTypes() {
 }
 function updateExportButton() {
   const kind = $('exportWhat').value, opt = $('exportType').selectedOptions[0];
-  const len = kind === 'page' ? 1 : kind === 'audio' ? total() : exportLength();
+  const len = kind === 'page' ? 1 : kind === 'audio' ? total() : kind === 'cut' ? cutLength() : exportLength();
   $('exportStart').disabled = exporting || !len || !opt || opt.disabled;
   $('exportNote').textContent = kind === 'page' ? 'One file with the app and this dance inside, music included. Anyone can open it in Safari or Chrome, with nothing to install. Send it by email or put it in Google Drive. (MP3 export is not included in the shared page.)'
+    : !len && kind === 'cut' ? 'Add shots in the Film tab first.'
+    : kind === 'cut' ? `The shots play one after another through their cameras, with the music. This records as it plays, so it takes ${fmt(len)}. The video is 1280 × 720.`
     : !len ? (kind === 'audio' ? 'Add music first.' : 'Add dancers and formations, or music, first.')
     : kind === 'audio' && ['mp3', 'wav'].includes($('exportType').value) ? `The music is ${fmt(len)} long. It is mixed right away.`
     : `This records as the dance plays, so it takes ${fmt(len)}. The video is 1280 × 720.`;
@@ -3365,17 +3371,17 @@ async function drawFrame(c, t) {
   c.fillStyle = '#ffffff'; c.fillRect(0, 640, 1280, 80); c.fillStyle = '#1f2430';
   c.font = '600 26px -apple-system, system-ui, sans-serif'; c.textBaseline = 'middle';
   c.fillText($('danceName').value, 30, 680);
-  const cur = current(), cnt = countAt(t);
-  const right = [cur ? cur.name : '', cnt ? `8-count ${cnt.eight}, count ${cnt.count}` : ''].filter(Boolean).join('  ·  ');
+  const cur = current(), cnt = countAt(t), fs = filmShot();
+  const right = [fs ? `Shot ${shots.indexOf(fs) + 1}${fs.name ? `: ${fs.name}` : ''}` : cur ? cur.name : '', cnt ? `8-count ${cnt.eight}, count ${cnt.count}` : ''].filter(Boolean).join('  ·  ');
   c.font = '22px -apple-system, system-ui, sans-serif'; c.textAlign = 'right'; c.fillText(right, 1250, 680); c.textAlign = 'left';
 }
 
-async function recordLive(kind, mime, seconds, actx, progress) {
+async function recordLive(kind, mime, seconds, actx, progress, from = 0) {   // from: where in the dance to start
   const parts = [], sources = [];
   let canvas = null, c2 = null;
   if (kind !== 'audio') {
     canvas = document.createElement('canvas'); canvas.width = 1280; canvas.height = 720; c2 = canvas.getContext('2d');
-    await drawFrame(c2, 0);
+    await drawFrame(c2, from);
   }
   const dest = actx.createMediaStreamDestination();
   if (kind !== 'video') for (const tr of tracks) {
@@ -3394,15 +3400,15 @@ async function recordLive(kind, mime, seconds, actx, progress) {
   const stopped = new Promise(r => { rec.onstop = r; });
   rec.start(250); frame();
   const t0 = actx.currentTime + 0.05, p0 = performance.now() + 50;
-  sources.forEach(({ src, tr }) => src.start(t0 + tr.start));
+  sources.forEach(({ src, tr }) => { if (tr.start >= from) src.start(t0 + tr.start - from); else src.start(t0, from - tr.start); });
   for (;;) {
     const t = Math.max(0, (performance.now() - p0) / 1000);
     if (t >= seconds || exportStopped) break;
-    if (c2) { await drawFrame(c2, t); frame(); await pause(Math.max(0, p0 + (t + 1 / 30) * 1000 - performance.now())); }
+    if (c2) { await drawFrame(c2, from + t); frame(); await pause(Math.max(0, p0 + (t + 1 / 30) * 1000 - performance.now())); }
     else await pause(100);
     progress(t / seconds);
   }
-  if (c2) { await drawFrame(c2, Math.min(seconds, (performance.now() - p0) / 1000)); frame(); }
+  if (c2) { await drawFrame(c2, from + Math.min(seconds, (performance.now() - p0) / 1000)); frame(); }
   lastExport.seconds = (performance.now() - p0) / 1000;
   rec.stop(); await stopped;
   sources.forEach(({ src }) => { try { src.stop(); } catch (e) {} });
@@ -3419,7 +3425,10 @@ async function startExport() {
   exporting = true; exportStopped = false; quiet = true; selected = null; selectedProp = null;
   $('exportStart').disabled = true; $('exportStop').hidden = !live; $('exportClose').disabled = true;
   const progress = k => { $('exportFill').style.width = `${Math.round(Math.min(1, k) * 100)}%`; };
-  const name = `${safeName()}${kind === 'audio' ? ' (music)' : kind === 'video' ? ' (video only)' : ''}.${type}`;
+  const name = `${safeName()}${kind === 'audio' ? ' (music)' : kind === 'video' ? ' (video only)' : kind === 'cut' ? ' (rough cut)' : ''}.${type}`;
+  // a rough cut is filmed through the shot cameras: the Film tab and the 3D view, put back as they were afterwards
+  const wasTab = kind === 'cut' ? ['stage', 'dancers', 'props', 'formations', 'lights', 'film'].find(t => !$(`tab${t[0].toUpperCase()}${t.slice(1)}`).hidden) : null, was3D = view3d;
+  if (kind === 'cut') { setTab('film'); set3D(true); }
   if (kind === 'page') $('exportStatus').textContent = 'Making the page…';
   $('exportStatus').textContent = live ? 'Recording… the dance plays while it records.' : 'Mixing the music…';
   try {
@@ -3428,7 +3437,8 @@ async function startExport() {
     else if (!live) {
       const mix = await mixTracks(total()); progress(0.3);
       blob = type === 'wav' ? wavFile(mix) : await mp3File(mix, k => progress(0.3 + k * 0.7));
-    } else blob = await recordLive(kind, recorderType(kind, type), kind === 'audio' ? total() : exportLength(), actx, progress);
+    } else if (kind === 'cut') blob = await recordLive(kind, recorderType(kind, type), cutLength(), actx, progress, shots[0].time);
+    else blob = await recordLive(kind, recorderType(kind, type), kind === 'audio' ? total() : exportLength(), actx, progress);
     progress(1);
     saveFile(blob, name);
     $('exportStatus').textContent = exportStopped ? `Stopped early. Saved what was recorded as "${name}" in your Downloads folder.` : `Saved "${name}" in your Downloads folder.`;
@@ -3436,6 +3446,7 @@ async function startExport() {
     $('exportStatus').textContent = `The export did not work: ${e.message || e}`;
   } finally {
     if (actx) actx.close();
+    if (wasTab) { set3D(was3D); setTab(wasTab); }
     exporting = false; quiet = false;
     basePos = keep.pos; selected = keep.sel; selectedProp = keep.prop;
     placeAt(basePos); draw(); showTime();
@@ -4230,6 +4241,14 @@ function drawShotLane(X, font, fs) {
 }
 $('addShot').onclick = addShot;
 $('printShotsBtn').onclick = printStoryboard;
+const cutLength = () => shots.length ? Math.max(0, shotsEnd() - shots[0].time) : 0;
+// the rough cut: the shots one after another through their cameras, with the music
+$('watchCut').onclick = () => {
+  if (!shots.length) return;
+  if (!view3d) set3D(true);
+  seek(shots[0].time); if (!playing) togglePlay();
+};
+$('saveCut').onclick = () => { showExport(); $('exportWhat').value = 'cut'; fillExportTypes(); };
 
 // ---------- 3D view ----------
 // A theatre like Light Lab's, drawn with three.js: the stage floor, a cyc, black legs and borders, a red main curtain,

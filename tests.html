@@ -2769,6 +2769,38 @@ test('film: printed plans show even while the 3D view is on (the floor plan, and
   click('printBtn'); ok([...D.querySelectorAll('#printArea .ppage svg')].every(s => s.style.display !== 'none'), 'the formation pages show');
 });
 
+async function cutSetup() {   // two shots, from 0.5 s to 2 s, and 2 seconds of music
+  await frameSetup(); await upload(2); set('danceName', 'Spring Show');
+  set(shotField(0, 'slen'), 2); app('shots[0].time = 0.5; settleShots(); showShots(); seek(shotsEnd())'); click('addShot'); set(shotField(1, 'slen'), 2); set(shotField(1, 'smove'), 'dollyIn');
+  eq(app('shotsEnd()'), 2.5);
+}
+test('film: Watch the rough cut plays the shots from the first one, in 3D', async () => {
+  await cutSetup(); click('view3dBtn'); app('seek(2.2)'); ok(!app('view3d'));
+  ok($('watchCut'), 'a button to watch it'); click('watchCut');
+  ok(app('view3d'), '3D turns on'); ok(app('playing'), 'it plays'); near(app('position()'), 0.5, 0.3, 'from the first shot');
+  eq(app('filmShot() && filmShot().id'), app('shots[0].id'), 'through the first shot camera');
+  app('togglePlay()');
+});
+test('film: the rough cut saves as a video with the music, from the first shot to the last, through each shot camera', async () => {
+  await cutSetup(); click('view3dBtn'); click('tabFormationsBtn');
+  const seen = [], orig = W.drawFrame;
+  W.drawFrame = async (c, t) => { await orig(c, t); seen.push([t, app('filmShot() ? filmShot().id : 0')]); };
+  click('exportBtn'); set('exportWhat', 'cut'); eq([...$('exportType').options].map(o => o.value).join(), 'mp4,mov,webm');
+  ok($('exportNote').textContent.includes('0:02'), $('exportNote').textContent);
+  const f = await exportNow('cut', 'webm'); W.drawFrame = orig;
+  eq(f.name, 'Spring Show (rough cut).webm'); ok(f.blob.size > 2000, 'has frames');
+  eq(JSON.stringify(app('lastExport.kinds').sort()), JSON.stringify(['audio', 'video']));
+  ok(app('lastExport.seconds') >= 1.9 && app('lastExport.seconds') < 3.5, `recorded ${app('lastExport.seconds')} s`);
+  ok(seen[0][0] >= 0.49, `starts at the first shot (${seen[0][0]})`);
+  const ids = new Set(seen.map(s => s[1])); ok(ids.has(app('shots[0].id')) && ids.has(app('shots[1].id')), `both shot cameras: ${[...ids]}`);
+  ok(!app('view3d'), '3D is back off'); ok($('tabFilm').hidden && !$('tabFormations').hidden, 'back on the tab you were on');
+});
+test('film: without shots, the rough cut cannot be saved, and says why', async () => {
+  await freshApp(); await upload(1); click('exportBtn'); set('exportWhat', 'cut');
+  eq($('exportStart').disabled, true); ok($('exportNote').textContent.includes('Film tab'), $('exportNote').textContent);
+  ok($('saveCut'), 'a button in the Film tab opens this');
+});
+
 // ---------- run ----------
 (async () => {
   const lines = []; let failed = 0;
