@@ -1,0 +1,16 @@
+.DS_Store
+incoming-dance.js
+choreography/
+# never in this public repo: passwords, keys and private files
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+*credentials*
+*secret*
+.claude/settings.local.json
+*.stageplan

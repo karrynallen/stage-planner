@@ -1,0 +1,2 @@
+// A small dance for the tests: the app opens it when started with ?incoming=tests-incoming.js, the way the Mac helper hands it a double-clicked dance file
+window.INCOMING_DANCE = {"app":"stage-planner","version":1,"savedAt":"2026-11-30T00:00:00.000Z","settings":{"danceName":"Opened by double-click"},"shape":"rect","dancers":[{"id":1,"name":"Ava","color":"#3cb44b","shape":"circle","x":-4,"y":2}],"nextId":2,"props":[],"nextPropId":1,"formations":[],"nextFormationId":1,"tracks":[]};

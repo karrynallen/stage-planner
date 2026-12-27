@@ -1,0 +1,2609 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Choreography App tests</title>
+<style>
+  body { font-family:-apple-system, system-ui, sans-serif; margin:20px; }
+  iframe { width:1200px; height:800px; border:1px solid #ccc; }
+  pre { font-size:13px; }
+</style>
+</head>
+<body>
+<h1>Choreography App tests</h1>
+<pre id="out">running…</pre>
+<iframe id="app"></iframe>
+
+<script>
+// ---------- tiny test kit ----------
+const tests = [];
+const test = (name, fn) => tests.push({ name, fn });
+function ok(cond, msg) { if (!cond) throw new Error(msg || 'expected true'); }
+function eq(a, b, msg) { if (a !== b) throw new Error(`${msg || 'values differ'}: got ${JSON.stringify(a)}, expected ${JSON.stringify(b)}`); }
+function near(a, b, tol, msg) { if (!(Math.abs(a - b) <= (tol ?? 0.01))) throw new Error(`${msg || 'not close'}: got ${a}, expected ${b}`); }
+
+let W, D;   // the app's window and page
+const frame = document.getElementById('app');
+function loadApp() {
+  return new Promise(res => {
+    frame.onload = () => { W = frame.contentWindow; D = frame.contentDocument; W.confirm = () => true; res(); };
+    frame.src = 'Choreography App.html?t=' + Math.random();
+  });
+}
+async function freshApp() {
+  await loadApp(); W.localStorage.clear();
+  await new Promise(r => { const q = W.indexedDB.deleteDatabase('choreography'); q.onsuccess = q.onerror = q.onblocked = r; });
+  await loadApp();
+}
+
+const $ = id => D.getElementById(id);
+const all = sel => [...D.querySelectorAll('#stage ' + sel)];
+const app = expr => W.eval(expr);   // reads the app's own variables
+function set(id, value) {
+  const inp = typeof id === 'string' ? $(id) : id;
+  if (inp.type === 'checkbox') inp.checked = value; else inp.value = value;
+  inp.dispatchEvent(new W.Event('input', { bubbles:true }));
+  inp.dispatchEvent(new W.Event('change', { bubbles:true }));
+}
+const click = target => (typeof target === 'string' ? $(target) : target).click();
+
+// drag from an element to a point given in feet on the drawing
+function toClient(x, y) {
+  const svg = $('stage'), p = svg.createSVGPoint(); p.x = x; p.y = y;
+  return p.matrixTransform(svg.getScreenCTM());
+}
+function drag(target, x, y) {
+  const r = target.getBoundingClientRect(), to = toClient(x, y);
+  let from = { x: r.left + r.width/2, y: r.top + r.height/2 };
+  const tag = target.getAttribute('data-drag') || '';
+  if (tag.startsWith('dancer:')) {   // grab a dancer at its center, whatever its shape
+    const dn = app(`dancers.find(d => d.id === ${tag.split(':')[1]})`), c = app('center');
+    from = toClient(c.x + dn.x, c.y + dn.y);
+  }
+  const ev = (type, cx, cy) => new W.PointerEvent(type, { bubbles:true, cancelable:true, clientX:cx, clientY:cy, pointerId:1, isPrimary:true });
+  target.dispatchEvent(ev('pointerdown', from.x, from.y));
+  $('stage').dispatchEvent(ev('pointermove', to.x, to.y));
+  $('stage').dispatchEvent(ev('pointerup', to.x, to.y));
+}
+const stageRect = () => all('rect[fill="#ffffff"][stroke="#1f2430"]')[0];
+const stageCircle = () => all('circle[fill="#ffffff"][stroke="#1f2430"]')[0];
+const linesColored = c => all(`line[stroke="${c}"]`);
+const dancerDots = () => all('[data-drag^="dancer:"]');
+const texts = () => all('text').map(t => t.textContent);
+
+// ---------- stage ----------
+test('starts as a 40 by 30 rectangle stage', async () => {
+  await freshApp();
+  const r = stageRect(); ok(r, 'no stage rectangle');
+  eq(+r.getAttribute('width'), 40, 'width'); eq(+r.getAttribute('height'), 30, 'depth');
+});
+test('typing a new size redraws the stage', async () => {
+  await freshApp(); set('w', 52); set('d', 26);
+  eq(+stageRect().getAttribute('width'), 52); eq(+stageRect().getAttribute('height'), 26);
+});
+test('rectangle labels are on the stage', async () => {
+  await freshApp();
+  ['UPSTAGE', 'DOWNSTAGE', 'STAGE RIGHT', 'STAGE LEFT', 'AUDIENCE'].forEach(l => ok(texts().includes(l), `missing ${l}`));
+});
+test('round stage is a circle of the chosen size', async () => {
+  await freshApp(); click('roundBtn'); set('dia', 36);
+  const c = stageCircle(); ok(c, 'no circle'); eq(+c.getAttribute('r'), 18);
+  ok(!stageRect(), 'rectangle still drawn');
+});
+test('wings have their own widths on each side', async () => {
+  await freshApp(); set('wings', true); set('wingR', 8); set('wingL', 12);
+  const wings = all('rect[fill="#e9ebf0"]');
+  eq(wings.length, 2, 'two wings');
+  ok(wings.some(r => +r.getAttribute('x') === -8 && +r.getAttribute('width') === 8), 'stage right wing');
+  ok(wings.some(r => +r.getAttribute('x') === 40 && +r.getAttribute('width') === 12), 'stage left wing');
+});
+test('crossover sits behind upstage', async () => {
+  await freshApp(); set('cross', true); set('crossD', 6);
+  const cr = all('rect[fill="#e9ebf0"]').find(r => +r.getAttribute('y') === -6);
+  ok(cr, 'no crossover'); eq(+cr.getAttribute('height'), 6);
+  ok(texts().includes('CROSSOVER'));
+});
+test('audience has the chosen number of aisles', async () => {
+  await freshApp(); set('aud', true); set('aisleN', 3);
+  eq(all('rect[fill="#ffffff"][stroke="#efd9b0"]').length, 3);
+});
+test('round: exits and aisles can be counted', async () => {
+  await freshApp(); click('roundBtn'); set('exits', true); set('exitN', 5); set('aud', true); set('aisleN', 4);
+  eq(all('[data-drag^="exit:"]').length, 5, 'exits');
+  eq(all('[data-drag^="aisle:"]').length, 4, 'aisles');
+});
+test('round: backstage in sections or all the way around', async () => {
+  await freshApp(); click('roundBtn'); set('back', true); set('backMode', 'sections'); set('backN', 3);
+  eq(all('[data-drag^="back:"]').length, 3, 'sections');
+  set('backMode', 'ring');
+  eq(all('[data-drag^="back:"]').length, 0, 'ring is not in sections');
+  ok(texts().includes('BACKSTAGE'));
+});
+test('round: dragging an exit moves it around the circle', async () => {
+  await freshApp(); click('roundBtn'); set('exits', true); set('exitN', 2);
+  const R = 15, exit = all('[data-drag="exit:0"]')[0];
+  drag(exit, R - 20, R);          // straight out to the left
+  eq(app('exitAngles[0]'), 90);
+});
+test('round: "space them evenly" undoes dragging', async () => {
+  await freshApp(); click('roundBtn'); set('exits', true); set('exitN', 2);
+  drag(all('[data-drag="exit:0"]')[0], 15 - 20, 15);
+  click('even');
+  eq(JSON.stringify(app('exitAngles')), JSON.stringify([180, 0]));
+});
+
+// ---------- markers and grid ----------
+test('center markers are on by default', async () => {
+  await freshApp();
+  eq(linesColored('#5b4bdb').length, 2, 'one line across, one front to back');
+});
+test('quarters add blue lines, eighths add orange lines', async () => {
+  await freshApp(); set('markW', 4); set('markD', 0);
+  eq(linesColored('#5b4bdb').length, 1, 'center'); eq(linesColored('#1a8fb5').length, 2, 'quarters');
+  set('markW', 8);
+  eq(linesColored('#1a8fb5').length, 2, 'quarters'); eq(linesColored('#e07a1f').length, 4, 'eighths');
+});
+test('edge marks are two short marks per line', async () => {
+  await freshApp(); set('markW', 4); set('markD', 0); set('markStyle', 'edge');
+  const blue = linesColored('#1a8fb5'); eq(blue.length, 4);
+  blue.forEach(l => ok(Math.abs(l.getAttribute('y2') - l.getAttribute('y1')) < 3, 'mark too long'));
+});
+test('marker numbers count out from center', async () => {
+  await freshApp(); set('markW', 8); set('markNums', true);
+  const nums = all('text.marknum').map(t => t.textContent).sort();
+  eq(JSON.stringify(nums), JSON.stringify(['0','1','1','2','2','3','3']));
+});
+test('round: slices in sixteenths', async () => {
+  await freshApp(); click('roundBtn'); set('markW', 0); set('markD', 0); set('slices', 16);
+  eq(linesColored('#5b4bdb').length, 8, 'eight lines through the center');
+});
+test('the center X is small and can be turned off', async () => {
+  await freshApp();
+  const x = linesColored('#d62828'); eq(x.length, 2);
+  ok(Math.abs(x[0].getAttribute('x2') - x[0].getAttribute('x1')) < 1.5, 'X is too big');
+  near((+x[0].getAttribute('x1') + +x[0].getAttribute('x2')) / 2, 20, 0.01, 'X not at center');
+  set('markX', false); eq(linesColored('#d62828').length, 0);
+});
+test('grid follows the spacing', async () => {
+  await freshApp(); set('spacing', 5);
+  eq(linesColored('#e3e5eb').length, 9 + 7, '9 lines across a 40 ft stage, 7 on a 30 ft depth');
+  set('grid', false); eq(linesColored('#e3e5eb').length, 0);
+});
+test('grid numbers: 0 at center, the same number on both sides', async () => {
+  await freshApp(); set('spacing', 5); set('gridNums', true);
+  const nums = all('text.gridnum');
+  eq(nums.length, 9 + 7 * 2, 'front row plus both sides');
+  const front = nums.filter(t => +t.getAttribute('y') > 30);
+  const at = x => front.find(t => Math.abs(+t.getAttribute('x') - x) < 0.01).textContent;
+  eq(at(20), '0', 'center'); eq(at(10), '10', 'stage right'); eq(at(30), '10', 'stage left');
+});
+
+// ---------- saved stages ----------
+test('a saved stage opens again with its settings', async () => {
+  await freshApp(); set('w', 44); set('wings', true); set('name', 'Studio A'); click('save');
+  const li = D.querySelectorAll('#savedList li'); eq(li.length, 1);
+  set('w', 60); set('wings', false);
+  li[0].firstChild.click();
+  eq($('w').value, '44'); eq($('wings').checked, true);
+});
+test('a saved round stage keeps where exits were moved', async () => {
+  await freshApp(); click('roundBtn'); set('exits', true); set('exitN', 2);
+  drag(all('[data-drag="exit:0"]')[0], 15 - 20, 15);
+  set('name', 'Round room'); click('save'); click('even');
+  D.querySelector('#savedList li').firstChild.click();
+  eq(app('exitAngles[0]'), 90);
+});
+
+// ---------- dancers ----------
+test('initials and text color', async () => {
+  await freshApp();
+  eq(app('initials("Ava")'), 'AV'); eq(app('initials("Mary Jane Smith")'), 'MS'); eq(app('initials("  ")'), '?');
+  eq(app('textColor("#ffffff")'), '#1f2430'); eq(app('textColor("#000075")'), '#ffffff');
+});
+test('add one dancer', async () => {
+  await freshApp(); click('addOne');
+  eq(dancerDots().length, 1); eq(D.querySelectorAll('#cast li').length, 1);
+  ok(texts().includes('Dancer 1'));
+});
+test('paste a list of names', async () => {
+  await freshApp(); $('names').value = 'Ava\nBen Lee\n\nCarmen'; click('addNames');
+  eq(dancerDots().length, 3, 'blank lines skipped');
+  ok(texts().includes('BL'), 'initials on the circle');
+  eq($('count').textContent, '(3)');
+});
+test('rename and recolor a dancer', async () => {
+  await freshApp(); click('addOne');
+  const [color, name] = D.querySelectorAll('#cast li input');
+  name.value = 'Zoe Quinn'; name.dispatchEvent(new W.Event('input'));
+  color.value = '#000075'; color.dispatchEvent(new W.Event('input'));
+  ok(texts().includes('ZQ')); eq(dancerDots()[0].getAttribute('fill'), '#000075');
+});
+test('remove a dancer', async () => {
+  await freshApp(); $('names').value = 'Ava\nBen'; click('addNames');
+  click(D.querySelector('#cast li .x'));
+  eq(dancerDots().length, 1); eq(app('dancers[0].name'), 'Ben');
+});
+test('drag a dancer anywhere, even into the wings', async () => {
+  await freshApp(); set('wings', true); click('addOne');
+  drag(dancerDots()[0], -5, 12);       // in the stage right wing
+  near(app('dancers[0].x'), -25, 0.05, 'across'); near(app('dancers[0].y'), -3, 0.05, 'front to back');
+});
+test('clicking a dancer picks them in the list', async () => {
+  await freshApp(); $('names').value = 'Ava\nBen'; click('addNames');
+  drag(dancerDots()[1], 20, 15);
+  ok(D.querySelectorAll('#cast li')[1].classList.contains('sel'));
+});
+test('show names and dancer size', async () => {
+  await freshApp(); click('addOne');
+  set('showNames', false); ok(!texts().includes('Dancer 1'));
+  set('dancerSize', 1.5); eq(+dancerDots()[0].getAttribute('r'), 1.5);
+});
+test('snap to where grid lines cross', async () => {
+  await freshApp(); $('names').value = 'Ava\nBen\nCarmen'; click('addNames');
+  set('snap', 'cross');
+  app('dancers').forEach(d => { eq(d.x % 2, 0, 'across'); eq(Math.abs(d.y % 2), 0, 'front to back'); });
+  drag(dancerDots()[0], 20 + 3.3, 15 - 6.8);
+  eq(app('dancers[0].x'), 4); eq(app('dancers[0].y'), -6);
+});
+test('snap to the nearest grid line', async () => {
+  await freshApp(); click('addOne'); set('snap', 'line');
+  drag(dancerDots()[0], 20 + 3.1, 15 - 6.1);   // closer to the line at -6 than to the line at 4
+  near(app('dancers[0].x'), 3.1, 0.05, 'free along the line'); eq(app('dancers[0].y'), -6, 'on the line');
+});
+test('the app keeps work after the page closes', async () => {
+  await freshApp(); $('names').value = 'Ava\nBen'; click('addNames'); click('roundBtn'); set('dia', 34);
+  await loadApp();
+  eq(app('dancers.length'), 2); eq(app('shape'), 'round'); eq($('dia').value, '34');
+});
+
+// ---------- dancer shapes ----------
+const corners = el => el.tagName === 'circle' ? 0 : el.getAttribute('points').trim().split(/\s+/).length;
+function pickShape(i, value) {
+  const sel = D.querySelectorAll('#cast li select.shape')[i];
+  sel.value = value; sel.dispatchEvent(new W.Event('change', { bubbles:true }));
+}
+test('dancers start as circles', async () => {
+  await freshApp(); click('addOne');
+  eq(dancerDots()[0].tagName, 'circle'); eq(app('dancers[0].shape'), 'circle');
+});
+test('each dancer can have its own shape', async () => {
+  await freshApp(); $('names').value = 'A\nB\nC\nD\nE\nF'; click('addNames');
+  const want = { square:4, triangle:3, diamond:4, star:10, hexagon:6 };
+  Object.keys(want).forEach((s, i) => pickShape(i + 1, s));
+  const dots = dancerDots();
+  eq(dots[0].tagName, 'circle', 'first stays a circle');
+  Object.entries(want).forEach(([s, n], i) => eq(corners(dots[i + 1]), n, s));
+});
+test('a new shape keeps the color and initials', async () => {
+  await freshApp(); $('names').value = 'Ava Bell'; click('addNames');
+  const color = app('dancers[0].color');
+  pickShape(0, 'triangle');
+  eq(dancerDots()[0].getAttribute('fill'), color); ok(texts().includes('AB'));
+});
+test('new dancers can start in a chosen shape', async () => {
+  await freshApp(); set('newShape', 'triangle');
+  $('names').value = 'A\nB'; click('addNames');
+  dancerDots().forEach(d => eq(corners(d), 3));
+});
+test('a shaped dancer can still be dragged', async () => {
+  await freshApp(); click('addOne'); pickShape(0, 'star');
+  drag(dancerDots()[0], 20 + 5, 15 + 2);
+  near(app('dancers[0].x'), 5, 0.05); near(app('dancers[0].y'), 2, 0.05);
+});
+test('every dancer shape has a dark outline', async () => {
+  await freshApp(); $('names').value = 'A\nB\nC\nD\nE\nF'; click('addNames');
+  Object.keys(app('SHAPES')).forEach((s, i) => pickShape(i, s));
+  dancerDots().forEach(d => { eq(d.getAttribute('stroke'), '#1f2430', d.tagName); ok(+d.getAttribute('stroke-width') >= 0.1, 'outline too thin'); });
+});
+test('shapes are kept after the page closes', async () => {
+  await freshApp(); $('names').value = 'A\nB'; click('addNames'); pickShape(1, 'hexagon');
+  await loadApp();
+  eq(corners(dancerDots()[1]), 6); eq(D.querySelectorAll('#cast li select.shape')[1].value, 'hexagon');
+});
+
+// ---------- music ----------
+// a plain tone of the given length, as a small sound file
+function makeSong(seconds) {
+  const rate = 8000, n = rate * seconds, buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
+  const str = (o, s) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  str(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); str(8, 'WAVEfmt '); v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true);
+  v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, 'data'); v.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, Math.sin(i / rate * 2 * Math.PI * 440) * 8000 * (1 + Math.sin(i / rate * 3)) / 2, true);
+  return buf;
+}
+const waitFor = async (fn, ms = 5000) => {
+  const end = Date.now() + ms;
+  while (Date.now() < end) { try { if (fn()) return; } catch (e) {} await new Promise(r => setTimeout(r, 50)); }
+  throw new Error('timed out waiting');
+};
+const pause = ms => new Promise(r => setTimeout(r, ms));
+// upload one or more songs at once: upload(4) or upload([4, 'Drums.wav'], [6, 'Voice.wav'])
+async function upload(...songs) {
+  if (typeof songs[0] === 'number') songs = [[songs[0], songs[1] || 'Test Song.wav']];
+  const before = app('tracks.length'), dt = new W.DataTransfer();
+  songs.forEach(([sec, name]) => dt.items.add(new W.File([makeSong(sec)], name, { type:'audio/wav' })));
+  const inp = $('musicFile'); inp.files = dt.files; inp.dispatchEvent(new W.Event('change', { bubbles:true }));
+  await waitFor(() => app('tracks.length') === before + songs.length && app('tracks.every(t => t.peaks)'));
+}
+// the sound picture is drawn as one shape per track (quick to redraw while zooming); each bar is one piece of it
+const bars = () => { const p = D.querySelector('#timeline .wave path'); return p ? p.getAttribute('d').split('M').slice(1) : []; };
+const lanes = () => [...D.querySelectorAll('#timeline .lane')];
+const countMarks = () => [...D.querySelectorAll('#timeline .eight')];
+const rows = () => [...D.querySelectorAll('#trackList li')];
+function rowSet(i, cls, value) {
+  const inp = rows()[i].querySelector('.' + cls);
+  if (inp.type === 'checkbox') inp.checked = value; else inp.value = value;
+  inp.dispatchEvent(new W.Event('input', { bubbles:true })); inp.dispatchEvent(new W.Event('change', { bubbles:true }));
+}
+function pointer(target, type, x, y) {
+  target.dispatchEvent(new W.PointerEvent(type, { bubbles:true, clientX:x, clientY:y, pointerId:1 }));
+}
+function clickTimeline(frac) {
+  const r = $('timeline').getBoundingClientRect(), x = r.left + r.width * frac, y = r.top + 6;   // on the count ruler
+  pointer($('timeline'), 'pointerdown', x, y); pointer($('timeline'), 'pointerup', x, y);
+}
+function dragLane(i, frac) {
+  const lane = lanes()[i], r = lane.getBoundingClientRect(), t = $('timeline').getBoundingClientRect();
+  const x = r.left + 5, y = r.top + r.height / 2;
+  pointer(lane, 'pointerdown', x, y); pointer($('timeline'), 'pointermove', x + t.width * frac, y); pointer($('timeline'), 'pointerup', x + t.width * frac, y);
+}
+
+test('before music: a message, and play is off', async () => {
+  await freshApp();
+  ok($('noTracks').textContent.includes('No music'), 'message'); ok(!$('noTracks').hidden, 'message showing');
+  eq($('playBtn').disabled, true);
+});
+test('add a track: name, length and sound picture', async () => {
+  await freshApp(); await upload(4);
+  eq(rows().length, 1); eq(rows()[0].querySelector('.tname').textContent, 'Test Song');
+  near(app('tracks[0].duration'), 4, 0.05, 'length');
+  ok($('timeNow').textContent.includes('0:04'), 'shows total time'); ok(bars().length > 50, 'sound picture'); eq(D.querySelectorAll('#timeline .wave rect').length, 0, 'one shape, not hundreds of pieces');
+  eq($('playBtn').disabled, false); ok($('noTracks').hidden, 'message gone');
+});
+test('add several tracks at once, each with its own row', async () => {
+  await freshApp(); await upload([4, 'Drums.wav'], [6, 'Voice.wav']);
+  eq(app('tracks.length'), 2); eq(lanes().length, 2);
+  eq(JSON.stringify(rows().map(r => r.querySelector('.tname').textContent)), JSON.stringify(['Drums', 'Voice']));
+  near(app('total()'), 6, 0.05, 'the longest track sets the length');
+});
+test('add another track later', async () => {
+  await freshApp(); await upload(4); await upload(5, 'Second.wav');
+  eq(app('tracks.length'), 2); eq(lanes().length, 2);
+});
+test('play and pause all tracks together', async () => {
+  await freshApp(); await upload([4, 'A.wav'], [4, 'B.wav']);
+  click('playBtn'); await waitFor(() => app('tracks.every(t => !t.el.paused)'));
+  eq($('playBtn').textContent.trim(), 'Pause'); eq(app('playing'), true);
+  click('playBtn'); eq(app('tracks.every(t => t.el.paused)'), true); eq($('playBtn').textContent.trim(), 'Play');
+});
+test('a track that starts later waits for its turn', async () => {
+  await freshApp(); await upload([4, 'A.wav'], [4, 'B.wav']);
+  rowSet(1, 'tstart', 3);
+  eq(app('tracks[1].start'), 3); near(app('total()'), 7, 0.05, 'length grows');
+  clickTimeline(1 / 7); click('playBtn');
+  await waitFor(() => !app('tracks[0].el.paused'));
+  eq(app('tracks[1].el.paused'), true, 'B waits');
+  clickTimeline(3.5 / 7);
+  await waitFor(() => !app('tracks[1].el.paused'));
+  near(app('tracks[1].el.currentTime'), 0.5, 0.35, 'B plays from its own start');
+  click('playBtn');
+});
+test('music plays smoothly even when the computer is slow to keep up', async () => {
+  // a real song can lag behind the clock; the app must not keep jumping the music to catch up
+  await freshApp(); await upload(6);
+  const real = W.performance.now.bind(W.performance), t0 = real();
+  W.performance.now = () => { const r = real(); return r + (r - t0) * 0.5; };   // clock runs ahead of the music
+  let jumps = 0;
+  click('playBtn'); await waitFor(() => !app('tracks[0].el.paused')); await pause(300);   // starting the song is not a jump
+  const at = []; app('tracks[0].el').addEventListener('seeking', e => { jumps++; at.push(e.target.currentTime.toFixed(2)); });
+  await pause(2500);
+  click('playBtn'); W.performance.now = real;
+  ok(jumps === 0, `the music jumped ${jumps} times while playing, to ${at.join(', ')}`);
+});
+test('drag a track along the timeline to move where it starts', async () => {
+  await freshApp(); await upload([4, 'A.wav'], [4, 'B.wav']);
+  dragLane(1, 0.25);   // a quarter of 4 seconds
+  near(app('tracks[1].start'), 1, 0.1); near(+rows()[1].querySelector('.tstart').value, 1, 0.1, 'box updated');
+});
+test('clicking a track without dragging jumps there', async () => {
+  await freshApp(); await upload(4);
+  const r = lanes()[0].getBoundingClientRect(), t = $('timeline').getBoundingClientRect();
+  pointer(lanes()[0], 'pointerdown', t.left + t.width / 2, r.top + 10); pointer($('timeline'), 'pointerup', t.left + t.width / 2, r.top + 10);
+  near(app('position()'), 2, 0.1); eq(app('tracks[0].start'), 0, 'track did not move');
+});
+test('click the count ruler to jump to that spot', async () => {
+  await freshApp(); await upload(4); clickTimeline(0.5);
+  near(app('position()'), 2, 0.1);
+  near(+$('playhead').getAttribute('x1'), 500, 15, 'playhead moved');
+});
+test('volume and mute for each track', async () => {
+  await freshApp(); await upload([4, 'A.wav'], [4, 'B.wav']);
+  rowSet(0, 'vol', 0.3); near(app('tracks[0].el.volume'), 0.3, 0.01);
+  rowSet(1, 'mute', true); eq(app('tracks[1].el.volume'), 0); eq(app('tracks[1].muted'), true);
+  rowSet(1, 'mute', false); eq(app('tracks[1].el.volume'), 1);
+});
+test('remove a track', async () => {
+  await freshApp(); await upload([4, 'A.wav'], [4, 'B.wav']);
+  click(rows()[0].querySelector('.x'));
+  eq(app('tracks.length'), 1); eq(rows()[0].querySelector('.tname').textContent, 'B');
+});
+test('counts from the tempo and the first count', async () => {
+  await freshApp(); set('bpm', 120); set('offset', 0);
+  eq(JSON.stringify(app('countAt(0)')), JSON.stringify({ eight:1, count:1 }));
+  eq(JSON.stringify(app('countAt(0.5)')), JSON.stringify({ eight:1, count:2 }));
+  eq(JSON.stringify(app('countAt(4)')), JSON.stringify({ eight:2, count:1 }));
+  set('offset', 1); eq(app('countAt(0.5)'), null, 'before the first count');
+});
+test('8-counts are marked and numbered on the timeline', async () => {
+  await freshApp(); set('bpm', 120); set('offset', 0); await upload(10);
+  eq(countMarks().length, 3, '20 beats is 3 eight-counts started');
+  eq(JSON.stringify(countMarks().map(m => m.textContent)), JSON.stringify(['1', '2', '3']));
+});
+test('counts can start again at 1 partway through, such as when the music starts after a silent opening', async () => {
+  await freshApp(); set('bpm', 120); set('offset', 0); await upload(20);
+  set('restart', 9.3);   // the music starts at 9.3 seconds, between counts of the silent opening
+  eq(JSON.stringify(app('countAt(9.2)')), JSON.stringify({ eight:3, count:3 }), 'the silent opening keeps its own counts');
+  eq(JSON.stringify(app('countAt(9.3)')), JSON.stringify({ eight:1, count:1 }), 'count 1 again where the music starts');
+  eq(JSON.stringify(app('countAt(13.3)')), JSON.stringify({ eight:2, count:1 }));
+  eq(app('snapToCount(9.4)'), 9.3, 'snaps to the new count 1'); eq(app('snapToCount(10.25)'), 10.3, 'counts after it go from there');
+  eq(app('snapToCount(8.4)'), 8.5, 'counts before it are unchanged');
+  eq(JSON.stringify(countMarks().map(m => m.textContent)), JSON.stringify(['1', '2', '3', '1', '2', '3']), 'the ruler numbers start again');
+  app('seek(10)'); click('restartBtn'); eq(+$('restart').value, 10, 'Restart counts here'); 
+  set('restart', ''); eq(JSON.stringify(app('countAt(9.3)')), JSON.stringify({ eight:3, count:3 }), 'empty: no restart');
+});
+test('the current count shows', async () => {
+  await freshApp(); set('bpm', 120); set('offset', 0); await upload(10); clickTimeline(0.45);   // 4.5 seconds
+  eq($('countNow').textContent, '8-count 2, count 2');
+});
+test('tap along to set the tempo', async () => {
+  await freshApp();
+  [0, 500, 1000, 1500].forEach(t => app(`tap(${t})`));
+  eq($('bpm').value, '120');
+  app('tap(10000)'); app('tap(10600)');   // a long pause starts over
+  eq($('bpm').value, '100');
+});
+test('set the first count to where the music is', async () => {
+  await freshApp(); await upload(4); clickTimeline(0.375); click('firstCountBtn');
+  near(+$('offset').value, 1.5, 0.1);
+});
+test('speed is a slider from a quarter speed up to one and a half', async () => {
+  await freshApp(); await upload(4);
+  eq($('speed').type, 'range'); ok(+$('speed').min <= 0.25, 'slow end'); ok(+$('speed').max >= 1.5, 'fast end');
+  set('speed', 1.25); eq(app('tracks[0].el.playbackRate'), 1.25); eq($('speedLabel').textContent, '125%');
+  set('speed', 0.6); eq($('speedLabel').textContent, '60%');
+});
+test('normal speed button', async () => {
+  await freshApp(); await upload(4); set('speed', 0.7); click('speedReset');
+  eq(+$('speed').value, 1); eq(app('tracks[0].el.playbackRate'), 1); eq($('speedLabel').textContent, '100%');
+});
+test('the speed is kept after the page closes', async () => {
+  await freshApp(); set('speed', 0.85); await loadApp();
+  eq($('speed').value, '0.85'); eq($('speedLabel').textContent, '85%');
+});
+test('tracks and their settings are kept after the page closes', async () => {
+  await freshApp(); await upload([4, 'A.wav'], [4, 'B.wav']);
+  rowSet(1, 'tstart', 2); rowSet(1, 'vol', 0.4); rowSet(0, 'mute', true); set('bpm', 96); set('offset', 0.8);
+  await pause(300);
+  await loadApp(); await waitFor(() => app('tracks.length') === 2 && app('tracks.every(t => t.peaks)'));
+  eq(JSON.stringify(app('tracks.map(t => t.name)')), JSON.stringify(['A', 'B']));
+  eq(app('tracks[1].start'), 2); near(app('tracks[1].volume'), 0.4, 0.01); eq(app('tracks[0].muted'), true);
+  eq($('bpm').value, '96'); eq($('offset').value, '0.8');
+});
+test('a song saved before tracks existed still opens', async () => {
+  await freshApp();
+  await new Promise(res => {
+    const r = W.indexedDB.open('choreography', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('files');
+    r.onsuccess = () => {
+      const d = r.result, tx = d.transaction('files', 'readwrite');
+      tx.objectStore('files').put({ blob: new W.Blob([makeSong(3)], { type:'audio/wav' }), name:'Old Song.wav' }, 'song');
+      tx.oncomplete = () => { d.close(); res(); };
+    };
+  });
+  await loadApp(); await waitFor(() => app('tracks.length') === 1 && app('tracks[0].peaks'));
+  eq(app('tracks[0].name'), 'Old Song');
+});
+
+// ---------- set pieces and props ----------
+const propEls = () => all('g.prop');
+const propRows = () => [...D.querySelectorAll('#propList li')];
+function addProp(kind) { click(D.querySelector(`#propButtons [data-kind="${kind}"]`)); }
+function propSet(i, cls, value) {
+  const inp = propRows()[i].querySelector('.' + cls);
+  if (inp.type === 'checkbox') inp.checked = value; else inp.value = value;
+  inp.dispatchEvent(new W.Event('input', { bubbles:true })); inp.dispatchEvent(new W.Event('change', { bubbles:true }));
+}
+const body = i => propEls()[i].querySelector('.body');
+
+test('props tab starts empty', async () => {
+  await freshApp(); click('tabPropsBtn');
+  ok(!$('tabProps').hidden, 'tab shows'); ok(!$('noProps').hidden, 'empty message'); eq(propEls().length, 0);
+});
+test('add each kind of set piece', async () => {
+  await freshApp();
+  const kinds = ['box', 'platform', 'stairs', 'chair', 'table', 'round', 'backdrop'];
+  kinds.forEach(addProp);
+  eq(app('props.length'), kinds.length); eq(propRows().length, kinds.length);
+  eq(JSON.stringify(propEls().map(g => g.getAttribute('data-kind'))), JSON.stringify(kinds));
+  eq(app('props[0].label'), 'Box'); eq(app('props[2].label'), 'Stairs');
+});
+test('new pieces do not land on top of each other', async () => {
+  await freshApp(); addProp('box'); addProp('box');
+  ok(app('props[0].x !== props[1].x || props[0].y !== props[1].y'));
+});
+test('new pieces get their own space on stage', async () => {
+  await freshApp();
+  ['platform', 'stairs', 'chair', 'table', 'round', 'box', 'platform', 'table'].forEach(addProp);
+  const ps = app('props');
+  for (let a = 0; a < ps.length; a++) for (let b = a + 1; b < ps.length; b++) {
+    const A = ps[a], B = ps[b];
+    const apart = Math.abs(A.x - B.x) >= (A.w + B.w) / 2 || Math.abs(A.y - B.y) >= (A.d + B.d) / 2;
+    ok(apart, `${A.label} ${a + 1} overlaps ${B.label} ${b + 1}`);
+  }
+  ps.forEach(p => ok(Math.abs(p.x) + p.w / 2 <= 20 && Math.abs(p.y) + p.d / 2 <= 15, `${p.label} is off the stage`));
+});
+test('rename a piece', async () => {
+  await freshApp(); addProp('box'); propSet(0, 'plabel', 'Bench');
+  ok(texts().includes('Bench'));
+});
+test('width and depth', async () => {
+  await freshApp(); addProp('box'); propSet(0, 'pw', 10); propSet(0, 'pd', 3);
+  eq(+body(0).getAttribute('width'), 10); eq(+body(0).getAttribute('height'), 3);
+});
+test('turn a piece', async () => {
+  await freshApp(); addProp('box'); propSet(0, 'pr', 45);
+  ok(propEls()[0].getAttribute('transform').includes('rotate(45)'));
+});
+test('stairs show a line for each step', async () => {
+  await freshApp(); addProp('stairs'); propSet(0, 'pd', 5);
+  eq(propEls()[0].querySelectorAll('.step').length, 4, 'a line between each foot');
+});
+test('drag a piece to move it', async () => {
+  await freshApp(); addProp('box');
+  drag(body(0), 20 + 8, 15 + 6);
+  near(app('props[0].x'), 8, 0.05); near(app('props[0].y'), 6, 0.05);
+});
+test('a locked piece cannot be moved and has no handles', async () => {
+  await freshApp(); addProp('box'); drag(body(0), 20, 15);   // selects it
+  ok(propEls()[0].querySelector('.hsize'), 'handles when picked');
+  propSet(0, 'plock', true);
+  const x = app('props[0].x'), y = app('props[0].y');
+  drag(body(0), 20 + 9, 15 + 9);
+  eq(app('props[0].x'), x); eq(app('props[0].y'), y);
+  ok(!propEls()[0].querySelector('.hsize'), 'no handles when locked');
+});
+test('drag the corner handle to resize', async () => {
+  await freshApp(); addProp('box'); drag(body(0), 20, 15);
+  drag(propEls()[0].querySelector('.hsize'), 20 + 6, 15 + 3);
+  near(app('props[0].w'), 12, 0.1); near(app('props[0].d'), 6, 0.1);
+  eq(+propRows()[0].querySelector('.pw').value, app('props[0].w'), 'box updated');
+});
+test('drag the round handle to turn', async () => {
+  await freshApp(); addProp('box'); drag(body(0), 20, 15);
+  drag(propEls()[0].querySelector('.hrot'), 20 + 5, 15);
+  eq(app('props[0].rot'), 90);
+});
+test('color and remove', async () => {
+  await freshApp(); addProp('box'); addProp('chair');
+  propSet(0, 'pc', '#336699'); eq(body(0).getAttribute('fill'), '#336699');
+  click(propRows()[0].querySelector('.x'));
+  eq(app('props.length'), 1); eq(app('props[0].kind'), 'chair');
+});
+test('dancers stand in front of set pieces', async () => {
+  await freshApp(); addProp('platform'); click('addOne');
+  const kids = [...$('stage').children];
+  ok(kids.indexOf(propEls()[0]) < kids.indexOf($('dancerLayer')), 'dancers drawn after the piece');
+  ok($('dancerLayer').contains(dancerDots()[0]), 'dancer is in the dancer layer');
+});
+test('set pieces are kept after the page closes', async () => {
+  await freshApp(); addProp('stairs'); propSet(0, 'plabel', 'Steps L'); propSet(0, 'pr', 90); propSet(0, 'plock', true);
+  await loadApp();
+  eq(app('props.length'), 1); eq(app('props[0].label'), 'Steps L'); eq(app('props[0].rot'), 90); eq(app('props[0].locked'), true);
+});
+
+// ---------- keyboard ----------
+const KEYCODES = { Backspace:'Backspace', Delete:'Delete', Escape:'Escape', Home:'Home', ArrowUp:'ArrowUp', ArrowDown:'ArrowDown', ArrowLeft:'ArrowLeft', ArrowRight:'ArrowRight', ' ':'Space' };
+function key(k, opts = {}, target) {
+  const code = KEYCODES[k] || (k.length === 1 && /[a-z]/i.test(k) ? 'Key' + k.toUpperCase() : k);
+  (target || D.body).dispatchEvent(new W.KeyboardEvent('keydown', { key:k, code, bubbles:true, cancelable:true, ...opts }));
+}
+function pickProp(i) { app(`pickProp(props[${i}].id)`); }
+function pickDancer(i) { const dn = dancerDots()[i]; const c = app('center'), d = app(`dancers[${i}]`); drag(dn, c.x + d.x, c.y + d.y); }
+
+test('backspace or delete removes the picked set piece', async () => {
+  await freshApp(); addProp('box'); addProp('chair'); addProp('table');
+  pickProp(0); key('Backspace');
+  eq(app('props.length'), 2); eq(app('props[0].kind'), 'chair');
+  pickProp(0); key('Delete');
+  eq(app('props.length'), 1); eq(app('props[0].kind'), 'table');
+});
+test('backspace while typing a name only deletes letters', async () => {
+  await freshApp(); addProp('box'); pickProp(0);
+  key('Backspace', {}, propRows()[0].querySelector('.plabel'));
+  eq(app('props.length'), 1);
+});
+test('backspace removes the picked dancer', async () => {
+  await freshApp(); $('names').value = 'Ava\nBen'; click('addNames');
+  pickDancer(0); key('Backspace');
+  eq(app('dancers.length'), 1); eq(app('dancers[0].name'), 'Ben');
+});
+test('backspace with nothing picked does nothing', async () => {
+  await freshApp(); addProp('box'); click('addOne'); key('Escape'); key('Backspace');
+  eq(app('props.length'), 1); eq(app('dancers.length'), 1);
+});
+test('a locked piece is not deleted by the keyboard', async () => {
+  await freshApp(); addProp('box'); propSet(0, 'plock', true); pickProp(0); key('Backspace');
+  eq(app('props.length'), 1);
+});
+test('undo and redo', async () => {
+  await freshApp(); addProp('box'); addProp('chair'); pickProp(0); key('Backspace');
+  eq(app('props.length'), 1);
+  key('z', { metaKey:true }); eq(app('props.length'), 2, 'undo brings it back'); eq(app('props[0].kind'), 'box');
+  key('z', { metaKey:true, shiftKey:true }); eq(app('props.length'), 1, 'redo removes it again');
+});
+test('undo a drag in one step', async () => {
+  await freshApp(); addProp('box'); const x = app('props[0].x'), y = app('props[0].y');
+  drag(body(0), 20 + 7, 15 + 7);
+  key('z', { metaKey:true });
+  eq(app('props[0].x'), x); eq(app('props[0].y'), y);
+});
+test('arrows nudge the picked piece, a foot or a quarter foot with shift', async () => {
+  await freshApp(); addProp('box'); pickProp(0); const x = app('props[0].x'), y = app('props[0].y');
+  key('ArrowRight'); key('ArrowDown'); key('ArrowDown');
+  eq(app('props[0].x'), x + 1); eq(app('props[0].y'), y + 2);
+  key('ArrowLeft', { shiftKey:true }); eq(app('props[0].x'), x + 0.75);
+});
+test('arrows nudge the picked dancer and follow the grid snap', async () => {
+  await freshApp(); click('addOne'); set('snap', 'cross'); pickDancer(0);
+  const x = app('dancers[0].x');
+  key('ArrowRight'); eq(app('dancers[0].x'), x + 2, 'one grid square');
+});
+test('a locked piece is not nudged', async () => {
+  await freshApp(); addProp('box'); propSet(0, 'plock', true); pickProp(0); const x = app('props[0].x');
+  key('ArrowRight'); eq(app('props[0].x'), x);
+});
+test('R turns, L locks, D copies', async () => {
+  await freshApp(); addProp('table'); pickProp(0);
+  key('r'); eq(app('props[0].rot'), 15);
+  key('R', { shiftKey:true }); key('R', { shiftKey:true }); eq(app('props[0].rot'), 345);
+  key('d'); eq(app('props.length'), 2); eq(app('props[1].kind'), 'table'); eq(app('props[1].rot'), 345);
+  ok(app('props[1].x !== props[0].x || props[1].y !== props[0].y'), 'copy is moved over');
+  eq(app('selectedProp'), app('props[1].id'), 'the copy is picked');
+  key('l'); eq(app('props[1].locked'), true); key('l'); eq(app('props[1].locked'), false);
+});
+test('escape lets go of the picked item', async () => {
+  await freshApp(); addProp('box'); pickProp(0); key('Escape');
+  eq(app('selectedProp'), null);
+});
+test('music keys: home, and arrows move by a count when nothing is picked', async () => {
+  await freshApp(); set('bpm', 120); await upload(10);
+  key('ArrowRight'); near(app('position()'), 0.5, 0.01, 'one count');
+  key('ArrowRight', { shiftKey:true }); near(app('position()'), 4.5, 0.01, 'one 8-count');
+  key('ArrowLeft'); near(app('position()'), 4, 0.01);
+  key('Home'); eq(app('position()'), 0);
+});
+test('question mark shows the list of keys', async () => {
+  await freshApp(); ok($('shortcuts').hidden, 'hidden at first');
+  key('?', { shiftKey:true }); ok(!$('shortcuts').hidden, 'shows');
+  ok($('shortcuts').textContent.includes('Undo'), 'lists undo');
+  key('Escape'); ok($('shortcuts').hidden, 'escape closes');
+  click('shortcutsBtn'); ok(!$('shortcuts').hidden, 'button opens it');
+});
+test('space bar still plays and pauses', async () => {
+  await freshApp(); await upload(4); key(' ');
+  eq(app('playing'), true); key(' '); eq(app('playing'), false);
+});
+
+// ---------- formations ----------
+// Each formation is a box on the timeline: it starts, dancers travel into it (the move bar), then hold until the next one starts.
+const fRows = () => [...D.querySelectorAll('#formationList li')];
+const fBlocks = () => [...D.querySelectorAll('#timeline .fblock')];
+const fMoveEnds = () => [...D.querySelectorAll('#timeline .fmove-end')];
+const fEnds = () => [...D.querySelectorAll('#timeline .fend')];
+function fSet(i, cls, value) {
+  const inp = fRows()[i].querySelector('.' + cls);
+  inp.value = value; inp.dispatchEvent(new W.Event('input', { bubbles:true })); inp.dispatchEvent(new W.Event('change', { bubbles:true }));
+}
+const dancerAt = i => app(`({ x: dancers[${i}].x, y: dancers[${i}].y })`);
+function moveDancer(i, x, y) { const c = app('center'); drag(dancerDots()[i], c.x + x, c.y + y); }
+function dragBy(elm, seconds) {
+  const r = elm.getBoundingClientRect(), t = $('timeline').getBoundingClientRect();
+  const perSec = t.width / app('timelineLength()'), x = r.left + r.width / 2, y = r.top + r.height / 2;
+  pointer(elm, 'pointerdown', x, y); pointer($('timeline'), 'pointermove', x + perSec * seconds, y); pointer($('timeline'), 'pointerup', x + perSec * seconds, y);
+}
+// starting positions: dancer 0 at (-6, 0); a second formation starts at 4 seconds, dancer at (6, 0)
+async function twoFormations(moveCounts = 4) {
+  await freshApp(); set('bpm', 120); set('offset', 0); click('addOne');
+  moveDancer(0, -6, 0); click('addFormation');
+  app('seek(4)'); click('addFormation');
+  if (moveCounts !== 4) fSet(1, 'fmove', moveCounts);
+  moveDancer(0, 6, 0);
+}
+
+test('formations tab starts empty', async () => {
+  await freshApp(); click('tabFormationsBtn');
+  ok(!$('tabFormations').hidden); ok(!$('noFormations').hidden); eq(app('formations.length'), 0);
+});
+test('the first formation is the starting positions, at the very start, with no move', async () => {
+  await freshApp(); click('addOne'); app('seek(0)'); click('addFormation');
+  eq(app('formations.length'), 1); eq(app('formations[0].name'), 'Starting positions');
+  eq(app('startOf(0)'), 0); eq(app('formations[0].move'), 0);
+  eq(fBlocks().length, 1); eq(fMoveEnds().length, 0, 'no move bar on the starting positions');
+  ok(!fRows()[0].querySelector('.fmove'), 'no move box in the list');
+  eq($('playBtn').disabled, false, 'you can play the dance without music');
+});
+test('a new formation starts at the playhead, on the nearest count, and splits the one it is in', async () => {
+  await freshApp(); set('bpm', 120); set('offset', 0); await upload(10); click('addOne'); click('addFormation');
+  app('seek(2.2)'); click('addFormation');
+  eq(app('formations.length'), 2); eq(app('startOf(1)'), 2); eq(app('formations[0].length'), 2);
+  ok(fRows()[1].querySelector('.ftime').textContent.includes('8-count 1, count 5'), 'shows the count');
+});
+test('adding a formation where one starts just picks it', async () => {
+  await freshApp(); click('addOne'); click('addFormation'); click('addFormation');
+  eq(app('formations.length'), 1);
+});
+test('moving a dancer changes only the formation you are on', async () => {
+  await twoFormations();
+  near(app('formations[0].pos[dancers[0].id].x'), -6, 0.01, 'starting positions kept');
+  near(app('formations[1].pos[dancers[0].id].x'), 6, 0.01, 'second formation changed');
+});
+test('dancers travel during the move bar, then hold', async () => {
+  await twoFormations();   // move is 4 counts = 2 seconds at 120
+  app('seek(3)'); near(dancerAt(0).x, -6, 0.01, 'still in starting positions');
+  app('seek(4)'); near(dancerAt(0).x, -6, 0.01, 'move begins');
+  app('seek(5)'); near(dancerAt(0).x, 0, 0.01, 'halfway');
+  app('seek(6)'); near(dancerAt(0).x, 6, 0.01, 'arrived');
+  app('seek(9)'); near(dancerAt(0).x, 6, 0.01, 'holding');
+});
+test('the move bar is green', async () => {
+  await twoFormations();
+  const bar = D.querySelector('#timeline .fmove'); ok(bar, 'move bar drawn');
+  const n = parseInt(bar.getAttribute('fill').slice(1), 16), r = n >> 16, g = n >> 8 & 255, b = n & 255;
+  ok(g > r + 40 && g > b + 40, `move bar is ${bar.getAttribute('fill')}, not green`);
+});
+test('a longer move is slower', async () => {
+  await twoFormations(8);   // 8 counts = 4 seconds
+  app('seek(5)'); near(dancerAt(0).x, -3, 0.01, 'a quarter of the way');
+});
+test('drag the end of the move bar to make the move longer', async () => {
+  await twoFormations();
+  dragBy(fMoveEnds()[0], 1.1);
+  eq(app('formations[1].move'), 3, 'lands on a count');
+  eq(+fRows()[1].querySelector('.fmove').value, 6, 'shown in counts');
+});
+test('drag the end of a formation to make it last longer; later ones shift', async () => {
+  await twoFormations(); app('seek(8)'); click('addFormation');
+  const len = app('formations[1].length'), start2 = app('startOf(2)');
+  dragBy(fEnds()[1], 1.1);
+  eq(app('formations[1].length'), len + 1); eq(app('startOf(2)'), start2 + 1);
+});
+test('a move never runs longer than its formation', async () => {
+  await twoFormations(); app('seek(8)'); click('addFormation');   // formation 2 lasts 4 seconds
+  fSet(1, 'fmove', 20);
+  ok(app('formations[1].move') <= app('formations[1].length'), 'move fits inside');
+});
+test('playing the dance moves the dancers', async () => {
+  await twoFormations(); app('seek(4)');
+  click('playBtn'); await pause(1000); click('playBtn');
+  ok(dancerAt(0).x > -5.5 && dancerAt(0).x < 6, `dancer moved, now at ${dancerAt(0).x}`);
+});
+test('moving a dancer partway through a move changes where they arrive', async () => {
+  await twoFormations(); app('seek(5)');
+  moveDancer(0, 3, 5);
+  near(app('position()'), 6, 0.01, 'jumps to where they arrive');
+  near(app('formations[1].pos[dancers[0].id].y'), 5, 0.01); near(app('formations[0].pos[dancers[0].id].x'), -6, 0.01);
+});
+test('rename, set how long it lasts, and remove a formation', async () => {
+  await twoFormations(); app('seek(8)'); click('addFormation');
+  fSet(1, 'fname', 'Diagonal'); eq(app('formations[1].name'), 'Diagonal');
+  fSet(1, 'flen', 16); eq(app('formations[1].length'), 8, '16 counts is 8 seconds'); eq(app('startOf(2)'), 12);
+  const before = app('formations[0].length + formations[1].length');
+  click(fRows()[1].querySelector('.x'));
+  eq(app('formations.length'), 2); eq(app('formations[0].length'), before, 'its time goes to the one before');
+});
+test('new dancers join every formation; removed dancers leave them', async () => {
+  await twoFormations(); click('addOne');
+  const id = app('dancers[1].id');
+  ok(app(`formations.every(f => f.pos[${id}])`), 'in every formation');
+  pickDancer(1); key('Backspace');
+  ok(app(`formations.every(f => !f.pos[${id}])`), 'gone from every formation');
+});
+test('formations are kept after the page closes', async () => {
+  await twoFormations(); fSet(1, 'fname', 'Line');
+  await loadApp();
+  eq(app('formations.length'), 2); eq(app('formations[1].name'), 'Line');
+  app('seek(5)'); near(dancerAt(0).x, 0, 0.01);
+});
+test('undo a dancer move in a formation', async () => {
+  await twoFormations();
+  key('z', { metaKey:true });
+  near(app('formations[1].pos[dancers[0].id].x'), -6, 0.01, 'back to the copied spot');
+});
+test('keys: F adds a formation, ] and [ jump to where dancers arrive', async () => {
+  await freshApp(); set('bpm', 120); set('offset', 0); click('addOne'); key('Escape');
+  key('f'); app('seek(4)'); key('f'); eq(app('formations.length'), 2);
+  key('['); eq(app('position()'), 0); key(']'); eq(app('position()'), 6, 'arrival: start plus a 4-count move');
+});
+test('without music, the timeline runs past the last formation', async () => {
+  await freshApp(); set('bpm', 120); click('addOne'); click('addFormation');
+  app('seek(20)'); click('addFormation');
+  ok(app('timelineLength()') >= app('startOf(1) + formations[1].length'), 'room for the last formation');
+});
+test('formations made before move bars still open', async () => {
+  await freshApp();
+  const old = { shape:'rect', nextId:2, dancers:[{ id:1, name:'A', color:'#e6194b', shape:'circle', x:-6, y:0 }], bpm:'120', offset:'0',
+    formations:[{ id:1, name:'One', time:0, hold:4, pos:{ 1:{ x:-6, y:0 } } }, { id:2, name:'Two', time:4, hold:4, pos:{ 1:{ x:6, y:0 } } }], nextFormationId:3 };
+  W.localStorage.setItem('current', JSON.stringify(old)); await loadApp();
+  eq(app('formations.length'), 2); eq(app('startOf(1)'), 2, 'the move starts where the hold ended'); eq(app('formations[1].move'), 2);
+  app('seek(3)'); near(dancerAt(0).x, 0, 0.01, 'same dance as before');
+});
+
+// ---------- paths: straight and curved ----------
+const pathFor = i => D.querySelector(`#stage .path[data-dancer="${app(`dancers[${i}].id`)}"]`);
+const handleFor = i => D.querySelector(`#stage .phandle[data-drag="bend:${app(`dancers[${i}].id`)}"]`);
+// dancer 0 moves from (-6, 0) to (6, 0) between 4 and 6 seconds; the playhead ends on the second formation
+const C0 = () => app('center');
+
+test('each dancer shows a straight path into the formation, with a handle in the middle', async () => {
+  await twoFormations();
+  const p = pathFor(0), h = handleFor(0);
+  ok(p, 'path drawn'); ok(h, 'handle drawn'); ok(!p.getAttribute('d').includes('Q'), 'straight');
+  near(+h.getAttribute('cx'), C0().x + 0, 0.01); near(+h.getAttribute('cy'), C0().y + 0, 0.01);
+});
+test('no paths on the starting positions', async () => {
+  await twoFormations(); app('seek(1)');
+  eq(all('.path').length, 0); eq(all('.phandle').length, 0);
+});
+test('dancers who do not move have no path', async () => {
+  await twoFormations(); click('addOne'); app('seek(6)');
+  eq(all('.path').length, 1, 'only the dancer who travels');
+});
+test('drag the handle to curve the path; dancers follow the curve', async () => {
+  await twoFormations();
+  drag(handleFor(0), C0().x + 0, C0().y + 4);
+  const b = app('formations[1].bend[dancers[0].id]'); near(b.x, 0, 0.05); near(b.y, 4, 0.05);
+  ok(pathFor(0).getAttribute('d').includes('Q'), 'drawn as a curve');
+  app('seek(5)'); near(dancerAt(0).x, 0, 0.05, 'halfway across'); near(dancerAt(0).y, 4, 0.05, 'halfway, the dancer is on the bend');
+  app('seek(4.5)'); ok(dancerAt(0).y > 2 && dancerAt(0).y < 4, `a quarter of the way, on the curve (y ${dancerAt(0).y})`);
+});
+test('double-click the handle to straighten the path', async () => {
+  await twoFormations(); drag(handleFor(0), C0().x, C0().y + 4);
+  handleFor(0).dispatchEvent(new W.MouseEvent('dblclick', { bubbles:true }));
+  ok(!app('formations[1].bend[dancers[0].id]'), 'bend gone');
+  app('seek(5)'); near(dancerAt(0).y, 0, 0.01);
+});
+test('S straightens the picked dancer\'s path', async () => {
+  await twoFormations(); drag(handleFor(0), C0().x, C0().y + 4); pickDancer(0); key('s');
+  ok(!app('formations[1].bend[dancers[0].id]'));
+});
+test('the curve keeps its shape when the dancer\'s spot changes', async () => {
+  await twoFormations(); drag(handleFor(0), C0().x, C0().y + 4);
+  moveDancer(0, 10, 0);   // new arrival spot
+  app('seek(5)'); near(dancerAt(0).x, 2, 0.05, 'new middle'); near(dancerAt(0).y, 4, 0.05, 'same bend');
+});
+test('show paths can be turned off', async () => {
+  await twoFormations(); set('showPaths', false);
+  eq(all('.path').length, 0); eq(all('.phandle').length, 0);
+});
+test('curves are kept after the page closes, and undo works', async () => {
+  await twoFormations(); drag(handleFor(0), C0().x, C0().y + 4);
+  await loadApp(); app('seek(5)'); near(dancerAt(0).y, 4, 0.05, 'kept');
+  app('seek(6)'); drag(handleFor(0), C0().x, C0().y - 3); key('z', { metaKey:true });
+  near(app('formations[1].bend[dancers[0].id].y'), 4, 0.05, 'undo puts the first bend back');
+});
+
+// ---------- sharp corners (V shapes) ----------
+test('with corner style, dragging the dot makes a V: straight to the corner, then straight again', async () => {
+  await twoFormations(); set('bendStyle', 'corner');
+  drag(handleFor(0), C0().x, C0().y + 4);
+  eq(app('formations[1].bend[dancers[0].id].corner'), true);
+  const d = pathFor(0).getAttribute('d');
+  ok(!d.includes('Q') && (d.match(/L/g) || []).length === 2, `two straight legs: ${d}`);
+  app('seek(5)'); near(dancerAt(0).x, 0, 0.05, 'halfway: at the corner'); near(dancerAt(0).y, 4, 0.05);
+  app('seek(4.5)'); near(dancerAt(0).x, -3, 0.05, 'a quarter: halfway down the first leg'); near(dancerAt(0).y, 2, 0.05);
+  near(+handleFor(0).getAttribute('cy'), C0().y + 4, 0.05, 'the dot sits on the corner');
+});
+test('V switches the picked dancer\'s path between curve and corner', async () => {
+  await twoFormations(); drag(handleFor(0), C0().x, C0().y + 4);
+  eq(!!app('formations[1].bend[dancers[0].id].corner'), false, 'curve by default');
+  pickDancer(0); key('v'); eq(app('formations[1].bend[dancers[0].id].corner'), true);
+  key('v'); eq(!!app('formations[1].bend[dancers[0].id].corner'), false);
+});
+test('a curved path becomes a corner when dragged with corner style', async () => {
+  await twoFormations(); drag(handleFor(0), C0().x, C0().y + 4);   // a curve first
+  set('bendStyle', 'corner'); drag(handleFor(0), C0().x, C0().y + 3);
+  eq(app('formations[1].bend[dancers[0].id].corner'), true, 'now a corner');
+  set('bendStyle', 'curve'); drag(handleFor(0), C0().x, C0().y + 2);
+  eq(!!app('formations[1].bend[dancers[0].id].corner'), false, 'and back to a curve');
+});
+test('shortcuts work even when a menu has the keyboard', async () => {
+  await twoFormations(); drag(handleFor(0), C0().x, C0().y + 4);
+  set('bendStyle', 'curve'); pickDancer(0);
+  key('v', {}, $('bendStyle'));   // the key press comes from the menu, as if it still had the keyboard
+  eq(app('formations[1].bend[dancers[0].id].corner'), true, 'V worked');
+});
+test('the bend style is kept after the page closes', async () => {
+  await freshApp(); set('bendStyle', 'corner'); await loadApp();
+  eq($('bendStyle').value, 'corner');
+});
+test('the keyboard list shows V', async () => {
+  await freshApp(); ok($('shortcuts').textContent.includes('curve and a sharp corner'));
+});
+
+// ---------- path colors you can see ----------
+function contrastWithWhite(hex) {
+  const n = parseInt(hex.slice(1), 16), ch = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+  const L = 0.2126 * ch(n >> 16) + 0.7152 * ch(n >> 8 & 255) + 0.0722 * ch(n & 255);
+  return 1.05 / (L + 0.05);
+}
+test('light-colored dancers get a darker path you can see', async () => {
+  await twoFormations();
+  for (const color of ['#ffe119', '#bfef45', '#fabed4', '#aaffc3', '#ffffff']) {
+    app(`dancers[0].color = '${color}'; redrawDancers()`);
+    const stroke = pathFor(0).getAttribute('stroke'), hs = handleFor(0).getAttribute('stroke');
+    ok(contrastWithWhite(stroke) >= 3, `${color} path is ${stroke}, too light (${contrastWithWhite(stroke).toFixed(2)})`);
+    ok(contrastWithWhite(hs) >= 3, `${color} dot outline is too light`);
+  }
+});
+test('darker colors keep their own color', async () => {
+  await twoFormations(); app(`dancers[0].color = '#4363d8'; redrawDancers()`);
+  eq(pathFor(0).getAttribute('stroke'), '#4363d8');
+});
+
+// ---------- circles ----------
+// dancer 0 stands at (-6, 0) in both formations (does not travel); the second formation's move is 4 to 6 seconds
+async function standStill() {
+  await freshApp(); set('bpm', 120); set('offset', 0); click('addOne');
+  moveDancer(0, -6, 0); click('addFormation'); app('seek(4)'); click('addFormation'); app('seek(6)');
+}
+const distFrom = (p, cx, cy) => Math.hypot(p.x - cx, p.y - cy);
+
+test('a dancer who stays put shows a dot when picked', async () => {
+  await standStill(); key('Escape'); eq(all('.phandle').length, 0, 'no dot until picked');
+  pickDancer(0); ok(handleFor(0), 'dot shows for the picked dancer');
+});
+test('circle style: drag the dot to make a full circle that ends where it started', async () => {
+  await standStill(); pickDancer(0); set('bendStyle', 'circle');
+  drag(handleFor(0), C0().x - 6, C0().y - 4);   // far side of the circle, 4 feet upstage
+  eq(app('formations[1].bend[dancers[0].id].circle'), true);
+  app('seek(5)'); near(dancerAt(0).x, -6, 0.05, 'halfway: far side'); near(dancerAt(0).y, -4, 0.05);
+  app('seek(4.5)'); near(distFrom(dancerAt(0), -6, -2), 2, 0.05, 'a quarter: on the circle'); ok(Math.abs(dancerAt(0).x + 6) > 1, 'off to one side');
+  app('seek(6)'); near(dancerAt(0).x, -6, 0.05, 'back where they started'); near(dancerAt(0).y, 0, 0.05);
+  ok((pathFor(0).getAttribute('d').match(/L/g) || []).length > 20, 'drawn as a round loop');
+});
+test('O makes a circle, then reverses it, then makes the path straight', async () => {
+  await standStill(); pickDancer(0);
+  key('o'); eq(app('formations[1].bend[dancers[0].id].circle'), true, 'circle');
+  app('seek(4.5)'); const first = dancerAt(0).x;
+  app('seek(6)'); key('o'); app('seek(4.5)'); const second = dancerAt(0).x;
+  ok(Math.sign(first + 6) === -Math.sign(second + 6), `goes the other way (${first} then ${second})`);
+  app('seek(6)'); key('o'); ok(!app('formations[1].bend[dancers[0].id]'), 'straight again');
+});
+test('circle style on a dancer who travels: a round arc through the dot', async () => {
+  await twoFormations(); set('bendStyle', 'circle');
+  drag(handleFor(0), C0().x, C0().y + 6);   // (-6,0) to (6,0) through (0,6): half a circle around (0,0)
+  app('seek(5)'); near(dancerAt(0).x, 0, 0.05); near(dancerAt(0).y, 6, 0.05);
+  app('seek(4.5)'); near(distFrom(dancerAt(0), 0, 0), 6, 0.05, 'on the circle'); ok(dancerAt(0).y > 3, 'on the downstage side');
+  app('seek(6)'); near(dancerAt(0).x, 6, 0.05, 'arrives');
+});
+test('the keyboard list shows O', async () => {
+  await freshApp(); ok($('shortcuts').textContent.includes('circle'));
+});
+
+// ---------- ovals ----------
+const widthHandleFor = i => D.querySelector(`#stage .pwidth[data-drag="bendw:${app(`dancers[${i}].id`)}"]`);
+test('oval style: a dancer who stays put walks a full oval and ends where they started', async () => {
+  await standStill(); pickDancer(0); set('bendStyle', 'oval');
+  drag(handleFor(0), C0().x - 6, C0().y - 6);   // far end of the oval, 6 feet upstage
+  eq(app('formations[1].bend[dancers[0].id].oval'), true);
+  app('seek(5)'); near(dancerAt(0).x, -6, 0.05, 'halfway: far end'); near(dancerAt(0).y, -6, 0.05);
+  app('seek(4.5)'); near(Math.abs(dancerAt(0).x + 6), 1.5, 0.05, 'a quarter: out to the side, a quarter of the length'); near(dancerAt(0).y, -3, 0.05);
+  app('seek(6)'); near(dancerAt(0).x, -6, 0.05, 'back where they started'); near(dancerAt(0).y, 0, 0.05);
+  ok((pathFor(0).getAttribute('d').match(/L/g) || []).length > 20, 'drawn as a round loop');
+});
+test('drag the side dot to make the oval wider', async () => {
+  await standStill(); pickDancer(0); set('bendStyle', 'oval');
+  drag(handleFor(0), C0().x - 6, C0().y - 6);
+  ok(widthHandleFor(0), 'side dot shows');
+  drag(widthHandleFor(0), C0().x - 6 + 3, C0().y - 3);
+  near(app('formations[1].bend[dancers[0].id].w'), 3, 0.05);
+  app('seek(4.5)'); near(Math.abs(dancerAt(0).x + 6), 3, 0.05, 'wider');
+});
+test('oval style on a dancer who travels: a rounded half oval out to the dot', async () => {
+  await twoFormations(); set('bendStyle', 'oval');
+  drag(handleFor(0), C0().x, C0().y + 3);   // (-6,0) to (6,0), bulging 3 feet downstage
+  app('seek(5)'); near(dancerAt(0).x, 0, 0.05); near(dancerAt(0).y, 3, 0.05);
+  app('seek(4.5)'); const p = dancerAt(0);
+  near((p.x / 6) ** 2 + (p.y / 3) ** 2, 1, 0.02, 'on the oval'); ok(p.y > 0, 'downstage side');
+  app('seek(6)'); near(dancerAt(0).x, 6, 0.05, 'arrives');
+});
+test('the bend style menu offers oval', async () => {
+  await freshApp(); ok([...$('bendStyle').options].some(o => o.value === 'oval'));
+});
+
+// ---------- saving and opening dance files ----------
+function catchSaves() {
+  const saved = [];
+  W.saveFile = (blob, name) => saved.push({ blob, name });
+  return saved;
+}
+async function buildDance() {
+  await twoFormations(); set('w', 44); set('bendStyle', 'circle');
+  addProp('platform'); propSet(0, 'plabel', 'Riser');
+  await upload([4, 'Drums.wav']); rowSet(0, 'tstart', 1);
+  set('danceName', 'Spring Show');
+}
+test('save a dance as its own file, music included', async () => {
+  await buildDance(); const saved = catchSaves();
+  click('saveDanceBtn'); await waitFor(() => saved.length);
+  eq(saved[0].name, 'Spring Show.stageplan');
+  const data = JSON.parse(await saved[0].blob.text());
+  eq(data.app, 'stage-planner'); eq(data.dancers.length, 1); eq(data.formations.length, 2); eq(data.props[0].label, 'Riser');
+  eq(data.settings.w, '44'); eq(data.tracks.length, 1); eq(data.tracks[0].name, 'Drums'); eq(data.tracks[0].start, 1);
+  ok(data.tracks[0].audio.startsWith('data:audio'), 'the music is inside the file');
+});
+async function openFile(text, name = 'Spring Show.stageplan') {
+  const dt = new W.DataTransfer(); dt.items.add(new W.File([text], name, { type:'application/json' }));
+  const inp = $('openDanceFile'); inp.files = dt.files; inp.dispatchEvent(new W.Event('change', { bubbles:true }));
+}
+test('open a saved dance: everything comes back', async () => {
+  await buildDance(); const saved = catchSaves(); click('saveDanceBtn'); await waitFor(() => saved.length);
+  const text = await saved[0].blob.text();
+  await freshApp(); click('addOne'); click('addOne');   // something else on stage first
+  await openFile(text); await waitFor(() => app('tracks.length') === 1 && app('tracks[0].peaks'));
+  eq(app('dancers.length'), 1); eq(app('formations.length'), 2); eq(app('props[0].label'), 'Riser');
+  eq($('w').value, '44'); eq($('danceName').value, 'Spring Show'); eq(app('tracks[0].name'), 'Drums'); eq(app('tracks[0].start'), 1);
+  app('seek(5)'); near(dancerAt(0).x, 0, 0.05, 'the dance plays the same');
+});
+test('a file that is not a dance is refused and nothing changes', async () => {
+  await freshApp(); click('addOne'); let msg = ''; W.alert = m => { msg = m; };
+  await openFile('not a dance at all', 'notes.txt'); await pause(200);
+  ok(msg.includes('not a dance'), `message: ${msg}`); eq(app('dancers.length'), 1);
+});
+test('new dance clears the dancers, set, formations and music but keeps the stage', async () => {
+  await buildDance(); click('newDanceBtn');
+  eq(app('dancers.length'), 0); eq(app('props.length'), 0); eq(app('formations.length'), 0); eq(app('tracks.length'), 0);
+  eq($('w').value, '44', 'stage kept'); eq($('danceName').value, 'New dance');
+});
+
+// ---------- printing ----------
+test('print makes one page per formation, with each formation\'s spots', async () => {
+  await twoFormations(); drag(handleFor(0), C0().x, C0().y + 4); set('danceName', 'Spring Show');
+  let printed = 0; W.print = () => printed++;
+  app('seek(2)'); const before = dancerAt(0);
+  click('printBtn');
+  eq(printed, 1, 'the print window opened');
+  const pages = [...D.querySelectorAll('#printArea .ppage')]; eq(pages.length, 2);
+  ok(pages[0].textContent.includes('Starting positions') && pages[0].textContent.includes('Spring Show'), 'titles');
+  ok(pages[1].textContent.includes('8-count 1, count 9') || pages[1].textContent.includes('8-count 2, count 1'), 'when it starts');
+  const dot = pages[1].querySelector('[data-drag^="dancer:"]');
+  near(+dot.getAttribute('cx'), C0().x + 6, 0.05, 'dancer drawn where they arrive');
+  ok(pages[1].querySelector('.path'), 'path into the formation drawn'); ok(!pages[0].querySelector('.path'), 'no path on starting positions');
+  eq(pages[1].querySelectorAll('.phandle, .pwidth').length, 0, 'no handles on paper');
+  ok(pages[1].textContent.includes('Dancer 1'), 'names listed');
+  near(app('position()'), 2, 0.01, 'playhead put back'); near(dancerAt(0).x, before.x, 0.01, 'dancers put back');
+});
+test('with no formations, print shows the stage as it is', async () => {
+  await freshApp(); click('addOne'); W.print = () => {};
+  click('printBtn'); eq(D.querySelectorAll('#printArea .ppage').length, 1);
+});
+test('the print pages are hidden on screen', async () => {
+  await twoFormations(); W.print = () => {}; click('printBtn');
+  eq(W.getComputedStyle($('printArea')).display, 'none');
+});
+
+// ---------- export: sound ----------
+function wavInfo(buf) {
+  const v = new DataView(buf), str = (o, n) => String.fromCharCode(...new Uint8Array(buf, o, n));
+  return { riff: str(0, 4), wave: str(8, 4), channels: v.getUint16(22, true), rate: v.getUint32(24, true), bits: v.getUint16(34, true),
+    seconds: v.getUint32(40, true) / (v.getUint32(24, true) * v.getUint16(22, true) * 2), samples: new Int16Array(buf, 44) };
+}
+async function exportNow(what, type) {
+  const saved = catchSaves();
+  click('exportBtn'); set('exportWhat', what); set('exportType', type); click('exportStart');
+  await waitFor(() => saved.length, 20000);
+  return saved[0];
+}
+test('the export window offers video with sound, video only and sound only, in several file types', async () => {
+  await freshApp(); await upload(2); click('exportBtn');
+  ok(!$('exportPanel').hidden, 'export window opens');
+  const types = () => [...$('exportType').options].map(o => o.value);
+  set('exportWhat', 'av'); eq(JSON.stringify(types()), JSON.stringify(['mp4', 'mov', 'webm']));
+  set('exportWhat', 'video'); eq(JSON.stringify(types()), JSON.stringify(['mp4', 'mov', 'webm']));
+  set('exportWhat', 'audio'); eq(JSON.stringify(types()), JSON.stringify(['mp3', 'wav', 'm4a']));
+});
+test('sound only as WAV: all tracks mixed, the full length, as you hear them', async () => {
+  await freshApp(); set('danceName', 'Spring Show'); await upload([2, 'A.wav'], [2, 'B.wav']); rowSet(1, 'tstart', 1);
+  const f = await exportNow('audio', 'wav');
+  eq(f.name, 'Spring Show (music).wav');
+  const w = wavInfo(await f.blob.arrayBuffer());
+  eq(w.riff, 'RIFF'); eq(w.wave, 'WAVE'); eq(w.channels, 2); eq(w.rate, 44100); eq(w.bits, 16);
+  near(w.seconds, 3, 0.02, 'from the start of A to the end of B');
+});
+test('muted tracks are left out of the sound export', async () => {
+  await freshApp(); await upload(2); rowSet(0, 'mute', true);
+  const w = wavInfo(await (await exportNow('audio', 'wav')).blob.arrayBuffer());
+  let peak = 0; for (let i = 0; i < w.samples.length; i += 7) peak = Math.max(peak, Math.abs(w.samples[i]));
+  eq(peak, 0, 'silence');
+});
+test('sound only as MP3', async () => {
+  await freshApp(); await upload(2);
+  const f = await exportNow('audio', 'mp3'); eq(f.name.endsWith('.mp3'), true);
+  const bytes = new Uint8Array(await f.blob.arrayBuffer());
+  ok(bytes[0] === 0xFF && (bytes[1] & 0xE0) === 0xE0, 'starts like an MP3');
+  const decoded = await new W.OfflineAudioContext(1, 1, 44100).decodeAudioData(bytes.buffer.slice(0));
+  near(decoded.duration, 2, 0.1, 'the right length');
+});
+test('sound only as M4A, where the browser can make it', async () => {
+  await freshApp(); await upload(1);
+  click('exportBtn'); set('exportWhat', 'audio');
+  const opt = [...$('exportType').options].find(o => o.value === 'm4a');
+  if (opt.disabled) { ok(opt.textContent.includes('Safari') || opt.textContent.includes('browser'), 'says why'); return; }
+  const f = await exportNow('audio', 'm4a'); eq(f.name.endsWith('.m4a'), true); ok(f.blob.size > 1000);
+});
+test('without music, sound only is turned off', async () => {
+  await freshApp(); click('addOne'); click('addFormation'); click('exportBtn'); set('exportWhat', 'audio');
+  eq($('exportStart').disabled, true);
+});
+
+// ---------- export: video ----------
+async function shortDance() {   // two formations, 1 second each, and 2 seconds of music
+  await twoFormations(); await upload(2);
+  app('formations[0].length = 1; formations[1].length = 1; formations[1].move = 0.5; drawTimeline()');
+}
+test('video with sound: records the dance with the music', async () => {
+  await shortDance(); set('danceName', 'Spring Show');
+  const f = await exportNow('av', 'webm');
+  eq(f.name, 'Spring Show.webm'); ok(f.blob.type.startsWith('video/webm'), f.blob.type); ok(f.blob.size > 2000, 'has frames');
+  eq(JSON.stringify(app('lastExport.kinds').sort()), JSON.stringify(['audio', 'video']));
+  const vid = D.createElement('video'); vid.src = W.URL.createObjectURL(f.blob);
+  await new Promise(r => { vid.onloadedmetadata = r; vid.onerror = r; });
+  eq(vid.videoWidth, 1280); eq(vid.videoHeight, 720);
+  ok(app('lastExport.seconds') >= 1.9 && app('lastExport.seconds') < 4, `recorded ${app('lastExport.seconds')} s`);
+});
+test('video only has no sound', async () => {
+  await shortDance();
+  const f = await exportNow('video', 'webm'); eq(f.name.includes('(video only)'), true);
+  eq(JSON.stringify(app('lastExport.kinds')), JSON.stringify(['video']));
+});
+test('MP4 and MOV where the browser can make them; otherwise they say why', async () => {
+  await shortDance(); click('exportBtn'); set('exportWhat', 'av');
+  const mp4 = [...$('exportType').options].find(o => o.value === 'mp4'), mov = [...$('exportType').options].find(o => o.value === 'mov');
+  eq(mp4.disabled, mov.disabled, 'MOV is made the same way as MP4');
+  if (mp4.disabled) { ok(mp4.textContent.includes('Safari'), 'says to use Safari'); return; }
+  const f = await exportNow('av', 'mov'); eq(f.name.endsWith('.mov'), true); ok(f.blob.size > 2000);
+});
+test('the app is back to normal after an export', async () => {
+  await shortDance(); app('seek(0.5)'); const x = dancerAt(0).x;
+  await exportNow('video', 'webm');
+  ok($('exportPanel').hidden === false, 'window stays open to show it is done'); ok($('exportStatus').textContent.includes('Saved'));
+  near(app('position()'), 0.5, 0.01); near(dancerAt(0).x, x, 0.01);
+});
+
+// ---------- sharing: one page with the app and the dance inside ----------
+test('export a page anyone can open, with the app and the dance inside', async () => {
+  await buildDance();
+  const f = await exportNow('page', 'html');
+  eq(f.name, 'Spring Show.html');
+  const html = await f.blob.text();
+  ok(html.startsWith('<!DOCTYPE html>'), 'a web page'); ok(html.includes('function placeAt'), 'the app is inside');
+  ok(html.includes('id="embeddedDance"'), 'the dance is inside'); eq(new W.DOMParser().parseFromString(html, 'text/html').querySelectorAll('#embeddedDance').length, 1, 'only one dance');
+  ok(html.includes('data:audio'), 'the music is inside');
+});
+test('opening the shared page shows the dance', async () => {
+  await buildDance(); const html = await (await exportNow('page', 'html')).blob.text();
+  await freshApp();
+  await new Promise(r => { frame.onload = () => { W = frame.contentWindow; D = frame.contentDocument; W.confirm = () => true; r(); }; frame.srcdoc = html; });
+  await waitFor(() => app('tracks.length') === 1 && app('tracks[0].peaks'));
+  eq(app('dancers.length'), 1); eq(app('formations.length'), 2); eq($('danceName').value, 'Spring Show'); eq(app('props[0].label'), 'Riser');
+  frame.removeAttribute('srcdoc');
+});
+
+// ---------- each dancer's own timing: wait, then move over some counts ----------
+test('a picked dancer can wait before moving, then move over set counts', async () => {
+  await twoFormations();   // move is 4 counts (4 to 6 seconds at 120)
+  pickDancer(0); ok(!$('dancerTiming').hidden, 'timing shows for the picked dancer');
+  set('tWait', 2); set('tTake', 2);
+  app('seek(4.5)'); near(dancerAt(0).x, -6, 0.05, 'still waiting');
+  app('seek(5.5)'); near(dancerAt(0).x, 0, 0.05, 'halfway through their own move');
+  app('seek(6)'); near(dancerAt(0).x, 6, 0.05, 'arrived on time');
+});
+test('other dancers keep the formation\'s timing', async () => {
+  await twoFormations(); click('addOne'); app('seek(6)'); moveDancer(1, 0, -8);   // dancer 1 travels too
+  pickDancer(0); set('tWait', 2); set('tTake', 2);
+  app('seek(5)'); near(dancerAt(1).y, app('(formations[0].pos[dancers[1].id].y + formations[1].pos[dancers[1].id].y) / 2'), 0.05, 'dancer 1 halfway');
+});
+test('a dancer can take longer than the move bar; changes then go to when everyone has arrived', async () => {
+  await twoFormations(); pickDancer(0); set('tWait', 0); set('tTake', 8);   // 4 seconds
+  app('seek(6)'); near(dancerAt(0).x, 0, 0.05, 'halfway when the others arrive');
+  eq(app('arrivalOf(1)'), 8, 'arrival is when the last dancer gets there');
+});
+test('"same as everyone" clears a dancer\'s own timing; it is saved and undoable', async () => {
+  await twoFormations(); pickDancer(0); set('tWait', 2); set('tTake', 2);
+  ok(app('formations[1].timing[dancers[0].id]'), 'stored');
+  key('z', { metaKey:true }); ok(app('formations[1].timing[dancers[0].id].take') !== 2 || app('formations[1].timing[dancers[0].id].wait') !== 2, 'undo steps back');
+  set('tWait', 2); set('tTake', 2); click('tReset');
+  ok(!app('formations[1].timing[dancers[0].id]'), 'cleared');
+});
+test('no timing box on the starting positions or with nobody picked', async () => {
+  await twoFormations(); key('Escape'); ok($('dancerTiming').hidden, 'nobody picked');
+  pickDancer(0); app('seek(1)'); ok($('dancerTiming').hidden, 'starting positions');
+});
+
+// ---------- figure-eights ----------
+test('figure-eight style: a dancer who stays put traces an eight and ends where they started', async () => {
+  await standStill(); pickDancer(0); set('bendStyle', 'eight');
+  drag(handleFor(0), C0().x - 2, C0().y);   // far end of one loop, 4 feet stage left
+  eq(app('formations[1].bend[dancers[0].id].eight'), true);
+  app('seek(4.5)'); near(dancerAt(0).x, -2, 0.05, 'a quarter: far end of the first loop'); near(dancerAt(0).y, 0, 0.05);
+  app('seek(5)'); near(dancerAt(0).x, -6, 0.05, 'halfway: back through the middle');
+  app('seek(5.5)'); near(dancerAt(0).x, -10, 0.05, 'three quarters: far end of the other loop');
+  app('seek(4.25)'); near(Math.abs(dancerAt(0).y), 2, 0.05, 'loops are as wide as half the length');
+  app('seek(6)'); near(dancerAt(0).x, -6, 0.05, 'ends where they started'); near(dancerAt(0).y, 0, 0.05);
+  ok((pathFor(0).getAttribute('d').match(/L/g) || []).length > 20, 'drawn as an eight');
+  ok(widthHandleFor(0), 'a side dot to make it wider');
+});
+
+test('drag the side dot to make a figure-eight wider', async () => {
+  await standStill(); pickDancer(0); set('bendStyle', 'eight');
+  drag(handleFor(0), C0().x - 2, C0().y);
+  drag(widthHandleFor(0), C0().x - 4, C0().y + 3);
+  near(app('formations[1].bend[dancers[0].id].w'), 3, 0.05);
+  app('seek(4.25)'); near(Math.abs(dancerAt(0).y), 3, 0.05, 'wider loops');
+});
+
+// ---------- view: hide panels, zoom, full screen ----------
+const vb = () => $('stage').getAttribute('viewBox').split(' ').map(Number);
+const shown = id => D.getElementById(id).getBoundingClientRect().width > 0;
+test('hide and show the side menu and the music', async () => {
+  await freshApp();
+  ok(shown('music') && D.querySelector('aside').getBoundingClientRect().width > 0, 'both shown at first');
+  click('menuBtn'); eq(D.querySelector('aside').getBoundingClientRect().width, 0, 'menu hidden');
+  click('musicBtn'); ok(!shown('music'), 'music hidden');
+  ok($('menuBtn').textContent.includes('Show'), 'button says Show');
+  await loadApp(); eq(D.querySelector('aside').getBoundingClientRect().width, 0, 'still hidden after the page reopens');
+  click('menuBtn'); click('musicBtn');
+  ok(shown('music') && D.querySelector('aside').getBoundingClientRect().width > 0, 'both back');
+});
+test('zoom in and out with the buttons and with command plus and minus; fit to screen', async () => {
+  await freshApp(); const fit = vb();
+  click('zoomIn'); ok(vb()[2] < fit[2], 'zoomed in'); ok($('zoomLabel').textContent !== '100%', 'shows the zoom');
+  key('=', { metaKey:true }); const z2 = vb()[2]; ok(z2 < fit[2] / 1.3, 'command plus zooms in more');
+  key('-', { metaKey:true }); ok(vb()[2] > z2, 'command minus zooms out');
+  click('fitBtn'); eq(vb().join(' '), fit.join(' '), 'fit to screen goes back'); eq($('zoomLabel').textContent, '100%');
+  key('=', { metaKey:true }); key('0', { metaKey:true }); eq(vb().join(' '), fit.join(' '), 'command 0 fits too');
+});
+test('zoomed in, dragging a dancer still lands where the mouse lets go', async () => {
+  await freshApp(); click('addOne'); click('zoomIn'); click('zoomIn');
+  moveDancer(0, 2, 1); near(dancerAt(0).x, 2, 0.05); near(dancerAt(0).y, 1, 0.05);
+});
+test('drag the empty stage or scroll to move around when zoomed in', async () => {
+  await freshApp(); click('zoomIn'); click('zoomIn'); const before = vb();
+  const r = $('stage').getBoundingClientRect(), x = r.left + 20, y = r.top + 20;
+  const ev = (t, cx, cy) => new W.PointerEvent(t, { bubbles:true, cancelable:true, clientX:cx, clientY:cy, pointerId:1, isPrimary:true });
+  $('stage').dispatchEvent(ev('pointerdown', x, y)); $('stage').dispatchEvent(ev('pointermove', x + 50, y)); $('stage').dispatchEvent(ev('pointerup', x + 50, y));
+  ok(vb()[0] < before[0], 'dragged the view'); eq(vb()[2], before[2], 'same zoom');
+  const mid = vb();
+  $('stage').dispatchEvent(new W.WheelEvent('wheel', { bubbles:true, cancelable:true, deltaY:40, clientX:x, clientY:y }));
+  ok(vb()[1] > mid[1], 'scrolled down');
+  $('stage').dispatchEvent(new W.WheelEvent('wheel', { bubbles:true, cancelable:true, deltaY:-40, ctrlKey:true, clientX:x, clientY:y }));
+  ok(vb()[2] < mid[2], 'pinch zooms in');
+});
+test('print and video show the whole stage even when zoomed in', async () => {
+  await freshApp(); const fit = vb(); click('zoomIn'); click('zoomIn');
+  eq(app('fitClone().getAttribute("viewBox")'), fit.join(' '));
+});
+test('full screen shows only the stage, and Esc goes back', async () => {
+  await freshApp(); click('menuBtn');   // menu hidden before, music shown
+  click('fullBtn');
+  eq(D.querySelector('aside').getBoundingClientRect().width, 0); ok(!shown('music'), 'only the stage');
+  ok($('fullBtn').textContent.includes('Exit'), 'button says Exit');
+  key('Escape');
+  ok(shown('music'), 'music back'); eq(D.querySelector('aside').getBoundingClientRect().width, 0, 'menu stays as it was');
+  ok($('fullBtn').textContent === 'Full screen');
+});
+
+// ---------- lighting ----------
+const lightRow = id => {   // a sidelight's controls show once it is picked on its side's grid
+  const row = () => D.querySelector(`#lightRows .light[data-light="${id}"]`);
+  if (!row()) { const b = D.querySelector(`#lightRows .sdbtn[data-light="${id}"]`); if (b) b.click(); }
+  return row();
+};
+function lightSet(id, level) { const r = lightRow(id).querySelector('.lvl'); r.value = level; r.dispatchEvent(new W.Event('input', { bubbles:true })); r.dispatchEvent(new W.Event('change', { bubbles:true })); }
+const lvlAt = (t, id) => app(`lookAt(${t}).${id}.level`);
+const cueRows = () => [...D.querySelectorAll('#cueList li')];
+function cueSet(i, cls, value) {
+  const inp = cueRows()[i].querySelector('.' + cls);
+  inp.value = value; inp.dispatchEvent(new W.Event('input', { bubbles:true })); inp.dispatchEvent(new W.Event('change', { bubbles:true }));
+}
+async function twoCues() {   // the opening look, then a cue at 4 seconds with a 4-count (2 second) fade
+  await freshApp(); set('bpm', 120); set('offset', 0); click('addOne'); click('addFormation'); click('tabLightsBtn');
+  lightSet('front', 40); app('seek(4)'); click('addCue'); lightSet('front', 100);
+}
+test('the Lights tab has the Light Lab set of lights and an opening look', async () => {
+  await freshApp(); click('tabLightsBtn'); ok(!$('tabLights').hidden);
+  ['cyc', 'front', 'top', 'sideSR_Cm', 'sideSL_Cm', 'highSR', 'highSL', 'foot'].forEach(id => ok(lightRow(id), `a row for ${id}`));
+  eq(D.querySelectorAll('#specials .spbtn').length, 9, '9 specials');
+  eq(D.querySelectorAll('#backs .spbtn').length, 14, 'backlight: 2 rows of 7');
+  ['SR', 'SL'].forEach(side => eq(D.querySelectorAll(`#side${side} .sdbtn`).length, 9, 'sidelight: 3 trees of shins, mids and heads'));
+  eq(D.querySelector('#specials .spbtn').dataset.light, 'sp_UR', 'upstage right first, as seen from the audience');
+  eq(app('cues.length'), 1); eq(app('cues[0].name'), 'Opening look'); eq(cueRows().length, 1);
+});
+test('a brightness slider sets the light in the cue, and it is kept', async () => {
+  await freshApp(); click('tabLightsBtn'); lightSet('sideSL_Cm', 65);
+  eq(app('cues[0].look.sideSL_Cm.level'), 65); ok(lightRow('sideSL_Cm').textContent.includes('65%'));
+  await loadApp(); eq(app('cues[0].look.sideSL_Cm.level'), 65, 'kept after the page reopens');
+});
+test('pick a Rosco gel for a light, or any color', async () => {
+  await freshApp(); click('tabLightsBtn');
+  click(lightRow('front').querySelector('.gel')); ok(!$('gelPicker').hidden, 'swatches open');
+  ok(D.querySelectorAll('#gelPicker .swatch').length > 150, 'all the gels');
+  set('gelSearch', 'blue'); const seen = [...D.querySelectorAll('#gelPicker .swatch')].filter(s => !s.hidden);
+  ok(seen.length > 3 && seen.length < 70, `search narrows the list (${seen.length})`);
+  click(D.querySelector('#gelPicker .swatch[data-gel="80"]'));
+  ok($('gelPicker').hidden, 'closes'); eq(app('cues[0].look.front.gel'), '80'); eq(app('cues[0].look.front.color'), '#0164a7');
+  ok(lightRow('front').querySelector('.gel').title.includes('Primary Blue'), 'the button names the gel');
+  click(lightRow('front').querySelector('.gel')); set('gelAny', '#ff00aa');
+  eq(app('cues[0].look.front.color'), '#ff00aa'); eq(app('cues[0].look.front.gel'), '', 'no gel name for a color of your own');
+});
+test('gobos on the high sides', async () => {
+  await freshApp(); click('tabLightsBtn');
+  const sel = lightRow('highSR').querySelector('.gobo');
+  ok(sel, 'a gobo menu'); ok(!lightRow('front').querySelector('.gobo'), 'not on the front light');
+  eq([...sel.options].map(o => o.value).join(','), 'none,leaves,window,bars,dots,stars');
+  sel.value = 'window'; sel.dispatchEvent(new W.Event('change', { bubbles:true }));
+  eq(app('cues[0].look.highSR.gobo'), 'window');
+});
+test('specials: pick one on the grid to set it; lit ones show', async () => {
+  await freshApp(); click('tabLightsBtn');
+  const btn = () => D.querySelector('#specials .spbtn[data-light="sp_DR"]');
+  click(btn()); eq(app('cues[0].look.sp_DR.level'), 100, 'a click turns it on'); ok(btn().classList.contains('lit'));
+  ok(lightRow('sp_DR'), 'its controls show'); ok(lightRow('sp_DR').textContent.includes('Downstage right'));
+  lightSet('sp_DR', 80); eq(app('cues[0].look.sp_DR.level'), 80);
+  click(btn()); eq(app('cues[0].look.sp_DR.level'), 0, 'another click turns it off'); ok(!btn().classList.contains('lit'));
+  click(btn()); eq(app('cues[0].look.sp_DR.level'), 80, 'and back on as it was');
+  ok(lightRow('sp_DR').querySelector('.gobo'), 'specials can have a gobo');
+});
+test('add a light cue at the playhead; changes go into that cue', async () => {
+  await twoCues();
+  eq(app('cues.length'), 2); eq(app('cues[1].time'), 4); eq(app('cues[1].name'), 'Cue 2');
+  eq(app('cues[0].look.front.level'), 40, 'opening look kept'); eq(app('cues[1].look.front.level'), 100);
+  eq(app('cues[1].look.cyc.level'), app('cues[0].look.cyc.level'), 'a new cue starts as a copy');
+  app('seek(7.3)'); key('q'); eq(app('cues.length'), 3); eq(app('cues[2].time'), 7.5, 'Q adds one too, on a count');
+});
+test('lights fade from one cue to the next as the dance plays', async () => {
+  await twoCues();
+  near(lvlAt(3, 'front'), 40); near(lvlAt(4, 'front'), 40, 0.01, 'fade begins'); near(lvlAt(5, 'front'), 70, 0.01, 'halfway');
+  near(lvlAt(6, 'front'), 100, 0.01, 'done'); near(lvlAt(9, 'front'), 100);
+});
+test('a light fading in from off keeps its own color', async () => {
+  await twoCues(); app('seek(6)');
+  click(lightRow('sideSL_Cm').querySelector('.gel')); click(D.querySelector('#gelPicker .swatch[data-gel="26"]')); lightSet('sideSL_Cm', 100);
+  eq(app('cues[0].look.sideSL_Cm.level'), 0); eq(app('lookAt(5).sideSL_Cm.color'), app('cues[1].look.sideSL_Cm.color'));
+});
+test('changing lights during a fade changes the cue fading in', async () => {
+  await twoCues(); app('seek(5)'); lightSet('top', 50);
+  eq(app('cues[1].look.top.level'), 50); near(app('position()'), 6, 0.01, 'jumps to the end of the fade');
+});
+test('light cues on the timeline: drag to move one, drag the end of its fade', async () => {
+  await twoCues();
+  const blocks = [...D.querySelectorAll('#timeline .qblock')]; eq(blocks.length, 2);
+  dragBy(blocks[1], 1.1); eq(app('cues[1].time'), 5, 'moved, onto a count');
+  dragBy(D.querySelectorAll('#timeline .qfade-end')[1], 1.1); eq(app('cues[1].fade'), 3, 'longer fade, on a count');
+  dragBy(D.querySelectorAll('#timeline .qblock')[0], 2); eq(app('cues[0].time'), 0, 'the opening look stays at the start');
+});
+test('the cue list: rename, fade in counts, go, remove', async () => {
+  await twoCues();
+  cueSet(1, 'qname', 'Blue wash'); eq(app('cues[1].name'), 'Blue wash');
+  cueSet(1, 'qfade', 8); eq(app('cues[1].fade'), 4, '8 counts is 4 seconds');
+  app('seek(0)'); click(cueRows()[1].querySelector('.qgo')); near(app('position()'), 8, 0.01, 'goes to when it is fully up');
+  ok(!cueRows()[0].querySelector('.x'), 'the opening look cannot be removed');
+  click(cueRows()[1].querySelector('.x')); eq(app('cues.length'), 1);
+});
+test('undo a light change', async () => {
+  await freshApp(); click('tabLightsBtn'); const before = app('cues[0].look.front.level');
+  lightSet('front', 12); key('z', { metaKey:true }); eq(app('cues[0].look.front.level'), before);
+  eq(+lightRow('front').querySelector('.lvl').value, before, 'the slider shows it too');
+});
+test('ready-made looks: pick one to fill the cue the playhead is on, then change it; undo brings back the old look', async () => {
+  await twoCues(); click('tabLightsBtn'); app('seek(cueUp(cues[1]))');
+  const pick = $('readyLook'); ok(pick, 'a ready-made look menu');
+  const names = [...pick.options].slice(1).map(o => o.textContent);
+  ['Warm sides, blue back', 'Cool sides, warm back', 'Silhouette', 'Full stage', 'Shins only', 'Sunset', 'Night', 'Blackout'].forEach(n => ok(names.includes(n), `has ${n}`));
+  const first = JSON.stringify(app('cues[0].look'));
+  pick.value = 'silhouette'; pick.dispatchEvent(new W.Event('change'));
+  const s = app('fullLook(cues[1].look)');
+  eq(s.cyc.level, 100, 'bright backdrop'); eq(s.front.level, 0, 'no front light'); eq(s.sideSR_Cm.level, 0, 'no sides'); eq(s.bk_U3.level, 0, 'no back');
+  eq(pick.value, '', 'the menu goes back to its prompt'); eq(JSON.stringify(app('cues[0].look')), first, 'other cues are not changed');
+  eq(lightRow('cyc').querySelector('.pct').textContent, '100%', 'the sliders show the new look');
+  pick.value = 'warmBlue'; pick.dispatchEvent(new W.Event('change'));
+  const w = app('fullLook(cues[1].look)');
+  ok(w.sideSL_Us.level > 0 && w.sideSR_Dm.level > 0, 'sides on'); eq(w.bk_C4.gel, '68', 'blue back'); ok(w.sideSR_Cm.gel !== '68', 'sides not blue');
+  key('z', { metaKey:true }); eq(app('fullLook(cues[1].look)').cyc.level, 100, 'undo goes back to the silhouette');
+  pick.value = 'blackout'; pick.dispatchEvent(new W.Event('change'));
+  ok(Object.values(app('fullLook(cues[1].look)')).every(v => v.level === 0), 'blackout: every light off');
+});
+test('the cue sheet prints every light cue: number, name, when it starts, its fade, and what changes', async () => {
+  await twoCues(); set('danceName', 'Spring Show'); cueSet(1, 'qname', 'Blue wash');
+  app('seek(cueUp(cues[1]))'); lightSet('cyc', 0);
+  let printed = 0; W.print = () => printed++;
+  click('printCuesBtn'); eq(printed, 1, 'the print window opened');
+  const pages = [...D.querySelectorAll('#printArea .ppage')]; eq(pages.length, 1, 'one page');
+  const t = pages[0].textContent; ok(t.includes('Spring Show') && t.includes('Light cue sheet'), 'titles');
+  const rows = [...pages[0].querySelectorAll('tbody tr')]; eq(rows.length, 2, 'a row per cue');
+  const cells = rows.map(r => [...r.children].map(c => c.textContent));
+  eq(cells[0][0], '0'); eq(cells[1][0], '1', 'cues are numbered from 0, the opening look');
+  eq(cells[1][1], 'Blue wash'); ok(cells[1][2].includes('8-count 2, count 1') && cells[1][2].includes('0:04'), `when (${cells[1][2]})`);
+  ok(cells[1][3].includes('4 counts') && cells[1][3].includes('2 s'), `fade (${cells[1][3]})`);
+  ok(/Front light: 40% → 100%/.test(cells[1][4]), `what changes (${cells[1][4]})`); ok(/Cyc from the top: 50% → off/.test(cells[1][4]), "a light going out");
+  ok(cells[0][4].includes('Front light: 40%') && cells[0][4].includes('R02'), `the opening look lists what is on (${cells[0][4]})`);
+  ok(!cells[1][4].includes('Toplight'), 'lights that stay the same are left out');
+  eq(W.getComputedStyle($('printArea')).display, 'none', 'hidden on screen');
+});
+test('the cue sheet sums up a group of lights in one line', async () => {
+  await freshApp(); click('tabLightsBtn'); const p = $('readyLook'); p.value = 'warmBlue'; p.dispatchEvent(new W.Event('change'));
+  W.print = () => {}; click('printCuesBtn');
+  const t = D.querySelector('#printArea tbody tr td:last-child').textContent;
+  ok(t.includes('Sidelight from stage right: 55–75%, R02 Bastard Amber'), t); ok(t.includes('Backlight: 70%, R68 Sky Blue'), t);
+});
+test('split fades: lights coming up and lights going down each take their own time', async () => {
+  await twoCues(); app('seek(cueUp(cues[1]))'); lightSet('cyc', 0);   // cue 1: front 40 → 100 (up), cyc 50 → 0 (down)
+  ok(cueRows()[1].querySelector('.qdown'), 'a down time on each cue after the opening look'); ok(!cueRows()[0].querySelector('.qdown'), 'not on the opening look');
+  eq(+cueRows()[1].querySelector('.qdown').value, 4, 'the same as the up time to start with');
+  cueSet(1, 'qdown', 8);   // 8 counts = 4 s down; up stays 4 counts = 2 s
+  near(lvlAt(5, 'front'), 70, 0.01, 'up: halfway after 1 s'); near(lvlAt(5, 'cyc'), 37.5, 0.01, 'down: a quarter of the way after 1 s');
+  near(lvlAt(7, 'front'), 100, 0.01, 'up is done'); near(lvlAt(7, 'cyc'), 12.5, 0.01, 'down is still going');
+  near(lvlAt(8.5, 'cyc'), 0, 0.01, 'down is done'); near(app('cueUp(cues[1])'), 8, 0.001, 'the cue is fully up when both are done');
+  cueSet(1, 'qfade', 0); near(lvlAt(4.01, 'front'), 100, 0.01, 'an up time of 0 comes up at once'); near(lvlAt(6, 'cyc'), 25, 0.01, 'while the down still fades');
+  W.print = () => {}; click('printCuesBtn');
+  ok(D.querySelectorAll('#printArea tbody tr')[1].children[3].textContent.includes('down 8 counts'), 'the cue sheet shows both');
+});
+test('a cue can start by itself when the one before is done, and moves with it', async () => {
+  await twoCues(); app('seek(10)'); click('addCue');   // cue 1 at 4 s, up in 2 s; cue 2 at 10 s
+  const box = () => cueRows()[2].querySelector('.qfollow');
+  ok(box() && !box().checked, 'off to start with'); ok(!cueRows()[0].querySelector('.qfollow'), 'not on the opening look');
+  box().click(); near(app('cues[2].time'), 6, 0.001, 'starts when cue 1 is done'); ok(app('cues[2].follow'));
+  cueSet(1, 'qfade', 8); near(app('cues[2].time'), 8, 0.001, 'a longer fade moves it along');
+  cueSet(1, 'qdown', 12); near(app('cues[2].time'), 10, 0.001, 'the down time counts too');
+  ok(cueRows()[1].querySelector('.qlen').disabled, 'the cue before cannot be given its own length');
+  W.print = () => {}; click('printCuesBtn'); ok(D.querySelectorAll('#printArea tbody tr')[2].children[2].textContent.includes('when cue 1 is done'), 'on the cue sheet');
+  box().click(); ok(!app('cues[2].follow'), 'turned off'); cueSet(1, 'qfade', 2); near(app('cues[2].time'), 10, 0.001, 'then it stays put');
+});
+test('the light map from above shows every light where it hangs, in its color; a click picks it', async () => {
+  await freshApp(); click('tabLightsBtn');
+  const map = $('lightMap'); ok(map, 'a light map');
+  const ids = app('LIGHTS.map(l => l.id)');
+  ids.forEach(id => ok(map.querySelector(`[data-light="${id}"]`), `${id} on the map`));
+  const spot = id => map.querySelector(`[data-light="${id}"]`), box = id => spot(id).getBBox();
+  ok(box('cyc').y < box('bk_U1').y && box('bk_U1').y < box('sp_CS').y && box('sp_CS').y < box('foot').y && box('foot').y < box('front').y, 'upstage at the top, the audience at the bottom');
+  ok(box('sideSR_Cm').x < box('sp_RC').x && box('sp_LC').x < box('sideSL_Cm').x, 'stage right on the left, as seen from the audience');
+  ok(box('sideSR_Um').y < box('sideSR_Dm').y, 'upstage tree above the downstage one');
+  eq(spot('front').getAttribute('fill'), app('fullLook(cues[0].look).front.color'), 'a light that is on shows its color'); ok(spot('sp_CS').classList.contains('off'), 'one that is off looks off');
+  spot('sideSL_Ds').dispatchEvent(new W.MouseEvent('click', { bubbles:true }));
+  eq(app('picked.sideSL'), 'sideSL_Ds', 'picks a sidelight'); ok($('sideSLEdit').textContent.includes('Downstage shins'), 'its controls show');
+  ok(spot('sideSL_Ds').classList.contains('picked'), 'marked on the map');
+  spot('sp_DL').dispatchEvent(new W.MouseEvent('click', { bubbles:true })); eq(app('picked.specials'), 'sp_DL'); eq(app('fullLook(cues[0].look).sp_DL.level'), 0, 'picking does not turn it on');
+  spot('top').dispatchEvent(new W.MouseEvent('click', { bubbles:true })); ok(lightRow('top').classList.contains('flash'), 'a single light\'s row is pointed out');
+  lightSet('top', 80); eq(spot('top').getAttribute('fill'), app('fullLook(cues[0].look).top.color')); ok(!spot('top').classList.contains('off'), 'the map follows changes');
+});
+test('front light from two sides, one warm and one cool, with the same brightness unless they are split', async () => {
+  await freshApp(); click('tabLightsBtn');
+  ok(lightRow('front') && lightRow('frontL'), 'a row for each side'); ok(lightRow('front').textContent.includes('stage right') && lightRow('frontL').textContent.includes('stage left'));
+  const L = app('fullLook(cues[0].look)'); eq(L.front.gel, '02', 'warm from stage right'); eq(L.frontL.gel, '61', 'cool from stage left'); eq(L.front.level, L.frontL.level);
+  ok($('frontTogether').checked, 'the same brightness to start with');
+  lightSet('front', 30); eq(app('cues[0].look.frontL.level'), 30, 'both move together');
+  $('frontTogether').click(); lightSet('frontL', 70); eq(app('cues[0].look.front.level'), 30, 'split: each its own'); eq(app('cues[0].look.frontL.level'), 70);
+  click('view3dBtn'); const a = app('(sync3D(), [S3D.lights.front.position.x, S3D.lights.frontL.position.x, S3D.lights.front.position.z])');
+  ok(a[0] < -5 && a[1] > 5 && a[2] > 15, `hung out front, one to each side (${a})`);
+  ok(app('S3D.lights.frontL.intensity') > app('S3D.lights.front.intensity'), 'brighter where it is set brighter');
+  await new Promise(r => setTimeout(r, 1200)); await loadApp(); ok(!$('frontTogether').checked, 'split is kept');
+});
+test('dances saved with one front light open with it on both sides, looking the same', async () => {
+  await freshApp(); W.localStorage.setItem('current', JSON.stringify({ shape:'rect', dancers:[], nextId:1, cues:[{ id:1, name:'Opening look', time:0, fade:0, look:{ front:{ level:45, gel:'17', color:'#ff9760', gobo:'none' } } }] })); await loadApp();
+  const L = app('fullLook(cues[0].look)'); eq(L.frontL.level, 45); eq(L.frontL.gel, '17'); eq(L.front.gel, '17');
+});
+test('the gel picker gives color tips for the kind of light, with suggested gels to click', async () => {
+  await freshApp(); click('tabLightsBtn');
+  const tipFor = id => { click(lightRow(id).querySelector('.gel')); const t = $('gelTip'); return { text: t.textContent, gels: [...t.querySelectorAll('.swatch')].map(s => s.dataset.gel) }; };
+  let t = tipFor('sideSR_Cm'); ok(/pale/i.test(t.text), `sidelight: pale (${t.text})`); ok(t.gels.length >= 3 && t.gels.includes('02'), 'suggested gels');
+  click('gelClose'); t = tipFor('cyc'); ok(/deep/i.test(t.text), `cyc: deep colors (${t.text})`); ok(t.gels.includes('68'));
+  click('gelClose'); t = tipFor('front'); ok(/warm/i.test(t.text) && /cool/i.test(t.text), `front: warm and cool (${t.text})`);
+  click(D.querySelector('#gelTip .swatch[data-gel="61"]')); eq(app('cues[0].look.front.gel'), '61', 'a click on a suggestion sets the gel'); ok($('gelPicker').hidden, 'and closes the picker');
+  click(D.querySelector('#backs .spbtn[data-light="bk_U4"]')); t = tipFor('bk_U4'); ok(/deep|saturated/i.test(t.text), `backlight (${t.text})`);
+});
+test('light cues are saved in dance files and cleared by New', async () => {
+  await twoCues(); cueSet(1, 'qname', 'Blue wash'); const saved = catchSaves(); click('saveDanceBtn'); await waitFor(() => saved.length);
+  const text = await saved[0].blob.text();
+  await freshApp(); await openFile(text); await waitFor(() => app('cues.length') === 2);
+  eq(app('cues[1].name'), 'Blue wash'); eq(app('cues[1].look.front.level'), 100);
+  click('newDanceBtn'); eq(app('cues.length'), 1); eq(app('cues[0].name'), 'Opening look');
+});
+test('work saved before lights still opens, with the opening look', async () => {
+  await freshApp(); W.localStorage.setItem('current', JSON.stringify({ shape:'rect', dancers:[], nextId:1 })); await loadApp();
+  eq(app('cues.length'), 1); ok(app('cues[0].look.front.level') > 0, 'some front light to see by');
+});
+
+// ---------- 3D view ----------
+const is3D = () => !$('stage3d').hidden && $('stage').getBoundingClientRect().width === 0;
+const S3 = expr => app(`(() => { sync3D(); return ${expr}; })()`);
+function brightness(x0 = 0.3, x1 = 0.7, y0 = 0.3, y1 = 0.7) {   // average brightness of part of the 3D picture, 0 to 255
+  app('renderNow()'); const src = $('stage3d'), c = D.createElement('canvas'); c.width = 80; c.height = 50;
+  const g = c.getContext('2d'); g.drawImage(src, 0, 0, 80, 50);
+  const d = g.getImageData(Math.round(80 * x0), Math.round(50 * y0), Math.round(80 * (x1 - x0)), Math.round(50 * (y1 - y0))).data;
+  let s = 0; for (let i = 0; i < d.length; i += 4) s += (d[i] + d[i + 1] + d[i + 2]) / 3; return s / (d.length / 4);
+}
+test('the 3D button switches to a 3D view and back, and is remembered', async () => {
+  await freshApp(); ok(!is3D(), 'starts flat');
+  click('view3dBtn'); ok(is3D(), '3D on'); ok($('view3dBtn').textContent.includes('2D'), 'button offers 2D');
+  await loadApp(); ok(is3D(), 'still 3D after the page reopens');
+  click('view3dBtn'); ok(!is3D(), 'back to the plan');
+});
+test('3D: a theatre with a cyc, legs, borders and a main curtain; a round stage on its own', async () => {
+  await freshApp(); click('view3dBtn');
+  ['floor', 'cyc', 'leg', 'border', 'main'].forEach(n => ok(S3(`S3D.stage.getObjectByName('${n}')`), `has ${n}`));
+  near(S3(`S3D.stage.getObjectByName('floor').geometry.parameters.width`), 40, 0.01, 'stage width');
+  click('roundBtn');
+  ok(!S3(`S3D.stage.getObjectByName('cyc')`), 'no cyc in the round'); ok(S3(`S3D.stage.getObjectByName('floor')`));
+});
+test('3D: dancers are figures in their colors, where they stand, and move as the dance plays', async () => {
+  await twoFormations(); click('view3dBtn');
+  eq(S3('S3D.figures.size'), 1); const id = app('dancers[0].id');
+  eq(S3(`'#' + S3D.figures.get(${id}).userData.mat.color.getHexString()`), app('dancers[0].color'));
+  app('seek(0)'); near(S3(`S3D.figures.get(${id}).position.x`), -6, 0.01);
+  app('seek(5)'); near(S3(`S3D.figures.get(${id}).position.x`), 0, 0.01, 'halfway through the move');
+  near(S3(`S3D.figures.get(${id}).position.z`), app('dancers[0].y'), 0.01, 'downstage is toward the audience');
+});
+test('3D: dancers are the four dancer models in turn, in their colors, about 5½ feet tall and facing the audience', async () => {
+  await freshApp(); ['A', 'B', 'C', 'D', 'E'].forEach(n => app(`addDancer('${n}')`)); app('showCast(); draw()'); click('view3dBtn');
+  await app('bodiesReady()'); app('sync3D()');
+  const ids = app('dancers.map(d => d.id)');
+  eq(JSON.stringify(ids.map(id => S3(`S3D.figures.get(${id}).userData.body`))), JSON.stringify(['redhead', 'bob', 'curly', 'blonde', 'redhead']), 'handed out in turn');
+  const size = S3(`(() => { const b = new THREE.Box3().setFromObject(S3D.figures.get(${ids[1]}).userData.model); const s = b.getSize(new THREE.Vector3()); return { h: s.y, w: s.x, d: s.z, low: b.min.y }; })()`);
+  near(size.h, 5.5, 0.1, 'height in feet'); near(size.low, 0, 0.05, 'feet on the floor'); ok(size.w < 2 && size.d < 2, 'a person, not a block');
+  eq(S3(`'#' + S3D.figures.get(${ids[2]}).userData.mat.color.getHexString()`), app('dancers[2].color'), 'in her color');
+  ok(S3(`S3D.figures.get(${ids[0]}).userData.model.geometry === S3D.figures.get(${ids[4]}).userData.model.geometry`), 'the same model is shared, not copied');
+  // she stands on her spot, not turned: the models face the front, toward the audience (checked by eye in a picture)
+  const c = S3(`(() => { const f = S3D.figures.get(${ids[1]}), b = new THREE.Box3().setFromObject(f.userData.model), m = b.getCenter(new THREE.Vector3()); return [m.x - f.position.x, m.z - f.position.z, f.rotation.y + f.userData.model.rotation.y]; })()`);
+  near(c[0], 0, 0.3, "centered across"); near(c[1], 0, 0.3, "centered front to back"); eq(c[2], 0, "not turned");
+});
+test('3D: each dancer\'s model can be changed in the Dancers list, kept when saved, and "Simple" brings back the plain figure', async () => {
+  await freshApp(); click('tabDancersBtn'); app(`addDancer('A'); addDancer('B'); showCast(); draw()`);
+  const pick = D.querySelectorAll('.cast select.body');
+  eq(pick.length, 2, 'a model choice on each row'); eq(pick[1].value, 'bob', 'shows the one handed out');
+  eq([...pick[0].options].map(o => o.textContent).join(', '), 'Redhead, Black bob, Dark curly, Long blonde, Simple figure');
+  pick[0].value = 'blonde'; pick[0].onchange(); pick[1].value = 'simple'; pick[1].onchange();
+  click('view3dBtn'); await app('bodiesReady()');
+  const ids = app('dancers.map(d => d.id)');
+  eq(S3(`S3D.figures.get(${ids[0]}).userData.body`), 'blonde'); eq(S3(`S3D.figures.get(${ids[1]}).userData.body`), 'simple');
+  ok(S3(`!S3D.figures.get(${ids[1]}).userData.model`), 'the plain figure');
+  await new Promise(r => setTimeout(r, 1200)); await loadApp(); eq(app('dancers[0].body'), 'blonde', 'kept after reopening');
+});
+test('3D: dancers show as simple figures until the models have loaded, then swap in', async () => {
+  await freshApp(); app(`addDancer('A'); showCast(); draw()`); click('view3dBtn');
+  const id = app('dancers[0].id');
+  if (!app('!!window.DANCER_MODELS')) eq(S3(`S3D.figures.get(${id}).userData.body`), 'simple', 'plain while loading');
+  await app('bodiesReady()'); eq(S3(`S3D.figures.get(${id}).userData.body`), 'redhead', 'then the model');
+});
+test('3D: set pieces at their size and turn', async () => {
+  await freshApp(); addProp('table'); app('props[0].rot = 90; draw()'); click('view3dBtn');
+  const p = S3('(() => { const g = S3D.props.children[0]; const b = new THREE.Box3().setFromObject(g); const s = b.getSize(new THREE.Vector3()); return { x: s.x, z: s.z, y: s.y }; })()');
+  near(p.x, 3, 0.15, 'turned: 3 ft across'); near(p.z, 6, 0.15, '6 ft deep'); ok(p.y > 2 && p.y < 3.5, 'table height');
+});
+test('3D: the lights follow the cues, in their gel colors', async () => {
+  await twoCues(); click('view3dBtn');
+  app('seek(0)'); const at40 = S3('S3D.lights.front.intensity');
+  app('seek(6)'); near(S3('S3D.lights.front.intensity') / at40, 2.5, 0.01, '100% is 2.5 times 40%');
+  eq(S3('S3D.lights.back.intensity'), 0, 'an unused light is off');
+  click(lightRow('top').querySelector('.gel')); click(D.querySelector('#gelPicker .swatch[data-gel="80"]'));
+  const c = S3('S3D.lights.top.color.toArray()'); ok(c[2] > 0.99 && c[0] < 0.05, `blue light, full strength (${c})`);
+  lightSet('cyc', 0); eq(S3('S3D.cycMat.color.getHex()'), 0, 'cyc off');
+  lightSet('cyc', 100); ok(S3('S3D.cycMat.color.getHex()') > 0, 'cyc lit');
+});
+test('3D: the cyc is lit from the top and from the bottom, each in its own color', async () => {
+  await freshApp(); click('tabLightsBtn');
+  ok(lightRow('cyc').textContent.includes('from the top') && lightRow('cycB').textContent.includes('from the bottom'), 'a row for each');
+  eq(app('fullLook(cues[0].look).cycB.level'), 0, 'the bottom is off to start with');
+  click('view3dBtn');
+  const ends = () => S3(`(() => { const g = S3D.stage.getObjectByName('cyc').geometry, p = g.attributes.position, c = g.attributes.color; let lo = 1e9, hi = -1e9, bot, top;
+    for (let i = 0; i < p.count; i++) { if (p.getY(i) < lo) { lo = p.getY(i); bot = [c.getX(i), c.getY(i), c.getZ(i)]; } if (p.getY(i) > hi) { hi = p.getY(i); top = [c.getX(i), c.getY(i), c.getZ(i)]; } } return { bot, top }; })()`);
+  const sum = a => a[0] + a[1] + a[2];
+  let e = ends(); ok(sum(e.top) > sum(e.bot), `lit from the top, the top is brightest (${e.top} / ${e.bot})`);
+  lightSet('cyc', 0); click(lightRow('cycB').querySelector('.gel')); click(D.querySelector('#gelPicker .swatch[data-gel="26"]')); lightSet('cycB', 100);
+  e = ends(); ok(e.bot[0] > 0.6 && e.bot[2] < 0.2, `red at the bottom (${e.bot})`); ok(sum(e.top) < 0.05, `dark at the top (${e.top})`);
+  lightSet('cyc', 100); e = ends(); ok(e.top[2] > e.top[0], `the top's blue on top (${e.top})`); ok(e.bot[0] > e.bot[2], `the bottom's red below (${e.bot})`);
+  W.print = () => {}; click('printCuesBtn'); ok(D.querySelector('#printArea tbody td:last-child').textContent.includes('Cyc from the bottom: 100%, R26 Light Red'));
+});
+test('3D: haze shows the light beams, can be turned off, and is kept with the dance', async () => {
+  await freshApp(); click('tabLightsBtn'); click('view3dBtn');
+  ok($('haze') && !$('haze').checked, 'off to start with'); ok(!S3('S3D.beams.visible'), 'no beams');
+  $('haze').click(); ok(S3('S3D.beams.visible'), 'beams with haze');
+  const beam = id => S3(`(() => { const b = S3D.beamOf['${id}'], s = S3D.lights['${id}']; return { on: b.visible, c: b.material.color.toArray(), at: b.position.distanceTo(s.position), dir: new THREE.Vector3(0, 0, 1).applyQuaternion(b.quaternion).dot(s.target.position.clone().sub(s.position).normalize()) }; })()`);
+  let f = beam('front'); ok(f.on, 'a light that is on shows its beam'); ok(f.c[0] > 0, 'in its color');
+  near(f.at, 0, 0.01, 'starting at the light'); near(f.dir, 1, 0.001, 'pointing where the light points');
+  ok(!beam('sp_CS').on, 'a light that is off has no beam');
+  lightSet('front', 100); const bright = beam('front').c[0]; lightSet('front', 20); ok(beam('front').c[0] < bright, 'a dimmer light, a fainter beam');
+  await new Promise(r => setTimeout(r, 1200)); await loadApp(); ok($('haze').checked, 'kept'); click('view3dBtn'); click('view3dBtn'); ok(S3('S3D.beams.visible'));
+  $('haze').click(); ok(!S3('S3D.beams.visible'), 'turned off');
+});
+test('dance files keep the front light split and the haze', async () => {
+  await freshApp(); click('tabLightsBtn'); $('frontTogether').click(); $('haze').click();
+  const saved = catchSaves(); click('saveDanceBtn'); await waitFor(() => saved.length); const text = await saved[0].blob.text();
+  await freshApp(); ok($('frontTogether').checked && !$('haze').checked, 'a new dance starts together, without haze');
+  await openFile(text); await waitFor(() => !$('frontTogether').checked); ok($('haze').checked, 'haze kept');
+});
+test('3D: gobos and specials', async () => {
+  await freshApp(); click('tabLightsBtn'); click('view3dBtn');
+  lightSet('highSL', 60); const sel = lightRow('highSL').querySelector('.gobo'); sel.value = 'leaves'; sel.dispatchEvent(new W.Event('change', { bubbles:true }));
+  ok(S3('!!S3D.lights.highSL.map'), 'the pattern is in the light'); ok(!S3('S3D.lights.highSR.map'));
+  click(D.querySelector('#specials .spbtn[data-light="sp_DL"]')); lightSet('sp_DL', 100);
+  const t = S3('S3D.lights.sp_DL.target.position.toArray()'); ok(t[0] > 5 && t[2] > 5, `downstage left is toward the audience on stage left (${t})`);
+});
+test('3D: you can see the light; a blackout is dark', async () => {
+  await freshApp(); click('addOne'); click('tabLightsBtn'); click('view3dBtn');
+  lightSet('front', 100); lightSet('cyc', 100); const lit = brightness();
+  ['front', 'cyc', 'top'].forEach(id => lightSet(id, 0));   // the only lights on in the opening look
+  const dark = brightness();
+  ok(lit > 40, `lit stage shows (${lit.toFixed(1)})`); ok(dark < 12, `blackout is dark (${dark.toFixed(1)})`);
+});
+test('3D: drag to look around; zoom and fit to screen', async () => {
+  await freshApp(); click('view3dBtn'); const start = S3('S3D.camera.position.toArray()');
+  const r = $('stage3d').getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
+  const ev = (t, cx, cy) => new W.PointerEvent(t, { bubbles:true, cancelable:true, clientX:cx, clientY:cy, pointerId:1, isPrimary:true });
+  $('stage3d').dispatchEvent(ev('pointerdown', x, y)); $('stage3d').dispatchEvent(ev('pointermove', x + 120, y - 40)); $('stage3d').dispatchEvent(ev('pointerup', x + 120, y - 40));
+  ok(Math.abs(S3('S3D.camera.position.x') - start[0]) > 1, 'turned around');
+  click('fitBtn'); near(S3('S3D.camera.position.x'), start[0], 0.01, 'fit goes back to the audience view');
+  const d0 = S3('S3D.camera.position.distanceTo(S3D.target)');
+  key('=', { metaKey:true }); ok(S3('S3D.camera.position.distanceTo(S3D.target)') < d0, 'command plus moves in');
+  click('zoomOut'); click('zoomOut'); ok(S3('S3D.camera.position.distanceTo(S3D.target)') > d0, 'zoom out moves back');
+});
+test('3D: videos are made from the 3D view when it is on', async () => {
+  await freshApp(); click('addOne'); click('view3dBtn');
+  const c = D.createElement('canvas'); c.width = 1280; c.height = 720;
+  const g = c.getContext('2d'); await W.drawFrame(g, 0);
+  const px = g.getImageData(20, 20, 1, 1).data; ok(px[0] < 60 && px[1] < 60, `dark theatre, not the flat plan (${[...px]})`);
+});
+
+// ---------- specials size and the backlight grid ----------
+test('the size of a special\'s circle', async () => {
+  await freshApp(); click('tabLightsBtn'); click('view3dBtn');
+  click(D.querySelector('#specials .spbtn[data-light="sp_CS"]'));
+  const sz = lightRow('sp_CS').querySelector('.sz'); ok(sz, 'a size slider');
+  const small = S3('S3D.lights.sp_CS.angle');
+  sz.value = 16; sz.dispatchEvent(new W.Event('input', { bubbles:true })); sz.dispatchEvent(new W.Event('change', { bubbles:true }));
+  eq(app('cues[0].look.sp_CS.size'), 16); ok(lightRow('sp_CS').textContent.includes('16 ft'), 'shows the size');
+  ok(S3('S3D.lights.sp_CS.angle') > small * 1.4, 'a bigger circle in 3D');
+});
+test('backlight: 2 rows of 7 that click on and off', async () => {
+  await freshApp(); click('tabLightsBtn');
+  const rows = [...D.querySelectorAll('#backs .spbtn')].map(b => b.dataset.light);
+  eq(rows.slice(0, 7).join(), 'bk_U1,bk_U2,bk_U3,bk_U4,bk_U5,bk_U6,bk_U7', 'the back row, stage right to stage left');
+  eq(rows.slice(7).join(), 'bk_C1,bk_C2,bk_C3,bk_C4,bk_C5,bk_C6,bk_C7', 'the center row');
+  const b = D.querySelector('#backs .spbtn[data-light="bk_C3"]');
+  click(b); eq(app('cues[0].look.bk_C3.level'), 100); ok(b.classList.contains('lit')); ok(lightRow('bk_C3'), 'its controls show');
+  click(b); eq(app('cues[0].look.bk_C3.level'), 0);
+});
+test('3D: each backlight lights its own square; a back and center pair make a long rectangle', async () => {
+  await freshApp(); click('tabLightsBtn'); click('view3dBtn');
+  eq(S3('S3D.lights.back.intensity'), 0, 'off with no backlight on');
+  click(D.querySelector('#backs .spbtn[data-light="bk_U2"]'));
+  ok(S3('S3D.lights.back.intensity') > 0);
+  const cell = (k, z) => app(`(() => { const W2 = num('w', 40), D2 = num('d', 30); return backMapAt(-W2 / 2 + W2 / 7 * (${k} - 0.5), D2 * ${z}); })()`);
+  ok(cell(2, -0.25)[0] > 200, 'the back row, second from stage right, is lit');
+  ok(cell(5, -0.25)[0] < 10, 'its neighbors further over are not'); ok(cell(2, 0.25)[0] < 10, 'nor the center row in front of it');
+  click(D.querySelector('#backs .spbtn[data-light="bk_C2"]'));
+  ok(cell(2, 0.25)[0] > 200, 'with the center one too, a long rectangle');
+  ok(cell(2, 0)[0] > 200, 'with no gap between them');
+});
+test('dances saved with one backlight still open, with it on all 14', async () => {
+  await freshApp();
+  W.localStorage.setItem('current', JSON.stringify({ shape:'rect', dancers:[], nextId:1, cues:[{ id:1, name:'Opening look', time:0, fade:0, look:{ back:{ level:60, color:'#0164a7', gel:'80', gobo:'none' } } }] }));
+  await loadApp(); eq(app('cues[0].look.bk_U1.level'), 60); eq(app('cues[0].look.bk_C7.color'), '#0164a7');
+});
+test('3D: the backlight blocks change shape with the stage', async () => {
+  await freshApp(); click('tabLightsBtn'); click('view3dBtn');
+  click(D.querySelector('#backs .spbtn[data-light="bk_U2"]'));
+  ok(app('backMapAt(-11.4, -7)')[0] > 200, 'on a 40 ft stage, the second block is around 11 ft right of center');
+  set('w', 60); set('d', 40);
+  ok(app('backMapAt(-17.1, -7)')[0] > 200, 'on a 60 ft stage it moves out with its seventh'); ok(app('backMapAt(-11.4, -7)')[0] < 10, 'and is gone from the old spot');
+  ok(app('backMapAt(-17.1, -18)')[0] > 200, 'and reaches the back of a deeper stage');
+});
+test('3D: neighboring backlight blocks blend where they overlap', async () => {
+  await freshApp(); click('tabLightsBtn'); click('view3dBtn');
+  const on = (id, gel) => { click(D.querySelector(`#backs .spbtn[data-light="${id}"]`)); click(lightRow(id).querySelector('.gel')); click(D.querySelector(`#gelPicker .swatch[data-gel="${gel}"]`)); lightSet(id, 50); };
+  on('bk_U2', '00'); on('bk_U3', '00'); on('bk_C2', '00');
+  const W2 = 40, edge = -W2 / 2 + W2 / 7 * 2, mid2 = -W2 / 2 + W2 / 7 * 1.5;
+  const center = app(`backMapAt(${mid2}, -7)`)[0], seam = app(`backMapAt(${edge}, -7)`)[0], row = app(`backMapAt(${mid2}, 0)`)[0];
+  ok(Math.abs(seam - center) < 25, `no bright or dark line across the stage (${seam} vs ${center})`);
+  ok(Math.abs(row - center) < 25, `nor between the rows (${row} vs ${center})`);
+  const near1 = app(`backMapAt(${edge - 0.4}, -7)`)[0]; ok(Math.abs(near1 - center) < 25, 'even just beside it');
+  // different colors mix in the overlap
+  const recolor = (id, gel) => { const btn = D.querySelector(`#backs .spbtn[data-light="${id}"]`); click(btn); click(btn);   // off and on again picks it
+    click(lightRow(id).querySelector('.gel')); click(D.querySelector(`#gelPicker .swatch[data-gel="${gel}"]`)); };
+  recolor('bk_U3', '80'); recolor('bk_U2', '26');
+  const mix = app(`backMapAt(${edge}, -7)`); ok(mix[0] > 40 && mix[2] > 40 && mix[0] < 90, `half-strength red and blue each give about half at the seam, making purple (${mix})`);
+  const red = app(`backMapAt(${mid2}, -7)`); ok(red[0] > 110 && red[2] < 10, `pure red at half strength in the middle of its block (${red})`);
+});
+
+test('3D: sidelight trees stand in the gaps between the legs, with shins, mids and heads', async () => {
+  await freshApp(); click('tabLightsBtn'); click('view3dBtn'); lightSet('sideSR_Cm', 80);
+  const P = (id, what) => S3(`S3D.lights.${id}.${what}`);
+  const zs = ['U', 'C', 'D'].map(p => P(`sideSR_${p}m`, 'position.z')); ok(zs[0] < -5 && Math.abs(zs[1]) < 1 && zs[2] > 5, `upstage, center, downstage (${zs})`);
+  const legs = S3(`S3D.stage.children.filter(o => o.name === 'leg' && o.position.x < 0).map(o => o.position.z)`);
+  zs.forEach(z => ok(legs.every(lz => Math.abs(lz - z) > 2), `tree at ${z} is in a gap, not behind a leg (${legs})`));
+  ok(P('sideSR_Cs', 'position.y') < 2, 'shins low'); near(P('sideSR_Cm', 'position.y'), 4, 0.6, 'mids at about 4 ft'); ok(P('sideSR_Ch', 'position.y') >= 6, 'heads 6 ft or more');
+  ok(P('sideSR_Um', 'position.x') < -20 && P('sideSL_Um', 'position.x') > 20, 'in the wings');
+  const lit = ['U', 'C', 'D'].flatMap(p => ['s', 'm', 'h'].map(h => P(`sideSR_${p}${h}`, 'intensity')));
+  ok(lit[0] > 0 && lit.every(v => v === lit[0]), 'all nine together at first');
+  eq(P('sideSL_Cm', 'intensity'), 0, 'the other side stays off');
+  for (const x of [-10, 0, 10, 19]) for (const zz of [-12, -5, 0, 5, 12])
+    ok(app(`sideCovers('SR', ${x}, 3, ${zz})`) && app(`sideCovers('SL', ${-x}, 3, ${zz})`), `light reaches dancers at ${x}, ${zz} from both sides`);
+});
+test('3D: shins and mids stay off the floor; heads light it; none reach the far curtains', async () => {
+  await freshApp(); click('view3dBtn');
+  for (const p of ['U', 'C', 'D']) for (const x of [-15, -5, 0, 5, 15]) for (const dz of [-3, 0, 3]) {
+    const z = S3(`S3D.lights.sideSR_${p}m.position.z`) + dz;
+    ok(!app(`sideLights('sideSR_${p}s', ${x}, 0, ${z})`) && !app(`sideLights('sideSR_${p}m', ${x}, 0, ${z})`), `no shin or mid light on the floor at ${x}, ${z}`);
+  }
+  ok(app(`sideLights('sideSR_Ch', 5, 0, 0)`), 'heads light the floor');
+  ok(!app(`sideLights('sideSR_Ch', 21, 6, 0)`) && !app(`sideLights('sideSR_Cm', 21, 4, 0)`), 'cut off before the far legs');
+});
+test('3D: with every gobo on, the view still has room to draw them all', async () => {
+  await freshApp(); click('tabLightsBtn'); click('view3dBtn');
+  for (const id of app('LIGHTS.filter(l => l.gobo).map(l => l.id)')) { const look = app(`cues[0].look.${id}`); look.level = 80; look.gobo = 'dots'; }
+  for (const id of ['bk_U1']) app(`cues[0].look.${id}.level = 80`);
+  const used = S3('Object.values(S3D.lights).filter(s => s.map).length + Object.values(S3D.lights).filter(s => s.castShadow).length');
+  ok(used <= S3('S3D.renderer.capabilities.maxTextures') - 1, `${used} pictures for the lights fit`);
+  ok(brightness() > 1, 'and the stage still draws');
+});
+
+test('sidelights: lanes and heights together at first, or separate, or in pairs', async () => {
+  await freshApp(); click('tabLightsBtn');
+  const lv = id => app(`cues[0].look.${id}.level`), col = id => app(`cues[0].look.${id}.color`);
+  eq($('linkSR').value, 'all', 'trees together at first'); eq($('hlinkSR').value, 'all', 'heights together at first');
+  lightSet('sideSR_Dh', 40); ['Us', 'Cm', 'Dh', 'Ds'].forEach(k => eq(lv('sideSR_' + k), 40));
+  // the owner's example: color in the shins from stage right, none in the mids and heads
+  set('hlinkSR', 'none'); lightSet('sideSR_Cs', 90);
+  click(lightRow('sideSR_Cs').querySelector('.gel')); click(D.querySelector('#gelPicker .swatch[data-gel="26"]'));
+  ['Us', 'Cs', 'Ds'].forEach(k => { eq(lv('sideSR_' + k), 90, 'all the shins'); eq(col('sideSR_' + k), app('GEL["26"].hex')); });
+  ['Um', 'Ch', 'Dm'].forEach(k => { eq(lv('sideSR_' + k), 40, 'not the mids and heads'); ok(col('sideSR_' + k) !== app('GEL["26"].hex')); });
+  set('hlinkSR', 'HM'); eq(lv('sideSR_Cm'), lv('sideSR_Ch'), 'heads and mids matched up'); lightSet('sideSR_Um', 25);
+  ['Uh', 'Um', 'Ch', 'Dm'].forEach(k => eq(lv('sideSR_' + k), 25)); eq(lv('sideSR_Cs'), 90);
+  set('linkSR', 'none'); lightSet('sideSR_Dh', 5); eq(lv('sideSR_Dm'), 5, 'heads and mids still go together'); eq(lv('sideSR_Uh'), 25, 'but not the other trees');
+  set('linkSR', 'UC'); set('hlinkSR', 'none'); lightSet('sideSR_Cs', 60); eq(lv('sideSR_Us'), 60); eq(lv('sideSR_Ds'), 90); eq(lv('sideSR_Cm'), 25);
+  eq(lv('sideSL_Cm'), 0, 'stage left untouched'); eq($('linkSL').value, 'all'); eq($('hlinkSL').value, 'all');
+  await loadApp(); eq($('linkSR').value, 'UC', 'kept after the page reopens'); eq($('hlinkSR').value, 'none');
+});
+test('sidelight links are saved in dance files', async () => {
+  await freshApp(); click('tabLightsBtn'); set('linkSL', 'UC'); set('hlinkSL', 'MS'); const saved = catchSaves(); click('saveDanceBtn'); await waitFor(() => saved.length);
+  const text = await saved[0].blob.text(); await freshApp(); await openFile(text); await waitFor(() => $('linkSL').value === 'UC' && $('hlinkSL').value === 'MS');
+});
+test('dances saved with one sidelight a side, or one per tree, open with it on every height', async () => {
+  await freshApp();
+  W.localStorage.setItem('current', JSON.stringify({ shape:'rect', dancers:[], nextId:1, cues:[{ id:1, name:'Opening look', time:0, fade:0, look:{ sideSR:{ level:45, color:'#fece8f', gel:'02', gobo:'none' }, sideSL_U:{ level:30, color:'#ffffff', gel:'00', gobo:'none' } } }] }));
+  await loadApp(); ['Us', 'Cm', 'Dh'].forEach(k => eq(app(`cues[0].look.sideSR_${k}.level`), 45));
+  ['Us', 'Um', 'Uh'].forEach(k => eq(app(`cues[0].look.sideSL_${k}.level`), 30)); eq(app('cues[0].look.sideSL_Cm.level'), 0);
+});
+test('a formation whose move fills it: clicking it, or a dancer in it, stays on it', async () => {
+  await twoFormations(); app('seek(6)'); click('addFormation');   // formation 2: starts at 4, its 4-count move fills all 2 seconds
+  eq(app('formations[1].move'), app('formations[1].length'), 'the move fills the formation');
+  app('seek(0)'); dragBy(fBlocks()[1], 0);
+  eq(app('indexAt(position())'), 1, 'clicking it on the timeline goes to formation 2'); near(dancerAt(0).x, 6, 0.01, 'with everyone where they arrive');
+  app('seek(4.5)'); moveDancer(0, 2, 3);
+  eq(app('indexAt(position())'), 1, 'moving a dancer stays on formation 2'); near(app('formations[1].pos[dancers[0].id].x'), 2, 0.01);
+  near(app('formations[2].pos[dancers[0].id].x'), 6, 0.01, 'formation 3 is not changed');
+  app('seek(0)'); click(fRows()[1].querySelector('.fgo')); eq(app('indexAt(position())'), 1, 'Go goes to formation 2');
+  app('seek(0)'); key('Escape'); key(']'); eq(app('indexAt(position())'), 1, '] goes to formation 2');
+});
+
+test('a light cue whose fade runs up to the next cue: clicking it, or changing a light, stays on it', async () => {
+  await twoCues(); app('seek(6)'); click('addCue');   // cue 2: at 4 with a 2-second fade, up to cue 3 at 6
+  app('seek(0)'); dragBy(D.querySelectorAll('#timeline .qblock')[1], 0); eq(app('cueIndexAt(position())'), 1, 'clicking it goes to cue 2');
+  app('seek(0)'); click(cueRows()[1].querySelector('.qgo')); eq(app('cueIndexAt(position())'), 1, 'Go goes to cue 2');
+  app('seek(4.5)'); lightSet('top', 77); eq(app('cueIndexAt(position())'), 1); eq(app('cues[1].look.top.level'), 77); ok(app('cues[2].look.top.level') !== 77, 'cue 3 not changed');
+});
+
+// ---------- the menu follows what you click ----------
+const tabShown = () => ['Stage', 'Dancers', 'Props', 'Formations', 'Lights'].find(t => !$('tab' + t).hidden);
+test('clicking a dancer opens the Formations tab, or Dancers before there are formations', async () => {
+  await freshApp(); click('addOne'); click('tabStageBtn'); pickDancer(0); eq(tabShown(), 'Dancers', 'no formations yet');
+  click('addFormation'); click('tabStageBtn'); pickDancer(0); eq(tabShown(), 'Formations');
+  ok(!$('dancerTiming').hidden || app('formations.length') === 1, 'its timing shows on a formation with a move');
+});
+test('clicking a formation on the timeline opens the Formations tab, with it picked in the list', async () => {
+  await twoFormations(); click('tabStageBtn'); app('seek(0)');
+  dragBy(fBlocks()[1], 0); eq(tabShown(), 'Formations'); ok(fRows()[1].classList.contains('sel'), 'formation 2 picked in the list');
+});
+test('clicking a light cue on the timeline opens the Lights tab, with it picked in the list', async () => {
+  await twoCues(); click('tabStageBtn'); app('seek(0)');
+  dragBy(D.querySelectorAll('#timeline .qblock')[1], 0); eq(tabShown(), 'Lights'); ok(cueRows()[1].classList.contains('sel'), 'cue 2 picked in the list');
+  ok($('cueNow').textContent.includes('Cue 2'), 'its lights are shown');
+});
+
+test('clicking a set piece opens the Set & props tab, with it picked in the list', async () => {
+  await freshApp(); addProp('box'); addProp('chair'); key('Escape'); click('tabStageBtn');
+  const p = app('props[1]'), c = app('center'); drag(all(`[data-drag="prop:${p.id}"]`)[0], c.x + p.x, c.y + p.y);
+  eq(tabShown(), 'Props'); ok(D.querySelectorAll('#propList li')[1].classList.contains('sel'));
+});
+test('click a formation on the timeline, then Backspace removes it; undo brings it back', async () => {
+  await twoFormations(); app('seek(8)'); click('addFormation'); pickDancer(0);
+  const id = app('formations[1].id'); dragBy(fBlocks()[1], 0);
+  ok(D.querySelector('#timeline .tlpick'), 'outlined while picked');
+  key('Backspace'); eq(app('formations.length'), 2, 'removed'); ok(app(`!formations.some(f => f.id === ${id})`)); eq(app('dancers.length'), 1, 'not the dancer picked before');
+  key('z', { metaKey:true }); eq(app('formations.length'), 3, 'undo brings it back');
+});
+test('click a light cue on the timeline, then Delete removes it; the opening look stays', async () => {
+  await twoCues(); dragBy(D.querySelectorAll('#timeline .qblock')[1], 0);
+  key('Delete'); eq(app('cues.length'), 1, 'removed'); key('z', { metaKey:true }); eq(app('cues.length'), 2, 'undo brings it back');
+  dragBy(D.querySelectorAll('#timeline .qblock')[0], 0); key('Backspace'); eq(app('cues.length'), 2, 'the opening look stays');
+});
+test('after clicking the stage, Backspace no longer removes the formation', async () => {
+  await twoFormations(); dragBy(fBlocks()[1], 0);
+  const r = $('stage').getBoundingClientRect(); pointer($('stage'), 'pointerdown', r.left + 5, r.top + 5); pointer($('stage'), 'pointerup', r.left + 5, r.top + 5);
+  key('Backspace'); eq(app('formations.length'), 2); ok(!D.querySelector('#timeline .tlpick'), 'no longer outlined');
+});
+
+test('a double-clicked dance file opens in the app', async () => {
+  await freshApp();
+  await new Promise(res => { frame.onload = () => { W = frame.contentWindow; D = frame.contentDocument; W.confirm = () => true; res(); }; frame.src = 'Choreography App.html?incoming=tests-incoming.js'; });
+  await waitFor(() => app('dancers.length') === 1);
+  eq($('danceName').value, 'Opened by double-click'); eq(app('dancers[0].name'), 'Ava');
+  ok(!W.location.search.includes('incoming'), 'reloading the page does not open it again');
+});
+
+test('set how long a light cue lasts, the opening look included; later cues move along', async () => {
+  await twoCues(); app('seek(7.5)'); click('addCue');   // cues at 0, 4 and 7.5
+  eq(+cueRows()[0].querySelector('.qlen').value, 8, 'the opening look lasts 8 counts');
+  ok(!cueRows()[2].querySelector('.qlen'), 'the last cue lasts until the end');
+  cueSet(0, 'qlen', 12); eq(app('cues[1].time'), 6, 'cue 2 now starts after 12 counts'); eq(app('cues[2].time'), 9.5, 'cue 3 moves along');
+  cueSet(0, 'qlen', 0); eq(app('cues[1].time'), 0.5, 'at least one count');
+  key('z', { metaKey:true }); eq(app('cues[1].time'), 6, 'undo');
+});
+test('drag the end of a light cue on the timeline to make it last longer', async () => {
+  await twoCues(); app('seek(7.5)'); click('addCue');
+  dragBy(D.querySelectorAll('#timeline .qend')[0], 1.1); eq(app('cues[1].time'), 5, 'onto a count'); eq(app('cues[2].time'), 8.5, 'later cues move along');
+  eq(D.querySelectorAll('#timeline .qend').length, 2, 'no handle on the last cue');
+});
+
+test('copy a formation and paste it at the playhead', async () => {
+  await twoFormations(); key('Escape'); dragBy(fBlocks()[0], 0); key('c', { metaKey:true });
+  app('seek(10.2)'); key('v', { metaKey:true });
+  eq(app('formations.length'), 3, 'a new formation'); eq(app('startOf(2)'), 10, 'at the playhead, on a count');
+  near(app('formations[2].pos[dancers[0].id].x'), -6, 0.01, 'with the copied spots'); ok(app('formations[2].name').includes('copy'));
+  app('seek(4)'); key('v', { metaKey:true }); eq(app('formations.length'), 3, 'pasting where one starts');
+  near(app('formations[1].pos[dancers[0].id].x'), -6, 0.01, 'puts the spots into it');
+  key('z', { metaKey:true }); near(app('formations[1].pos[dancers[0].id].x'), 6, 0.01, 'undo');
+});
+test('copy a light cue and paste it at the playhead', async () => {
+  await twoCues(); dragBy(D.querySelectorAll('#timeline .qblock')[1], 0); key('c', { metaKey:true });
+  app('seek(8)'); key('v', { metaKey:true });
+  eq(app('cues.length'), 3); eq(app('cues[2].time'), 8); eq(app('cues[2].look.front.level'), 100, 'the copied lights'); ok(app('cues[2].name').includes('copy'));
+  app('seek(0)'); key('v', { metaKey:true }); eq(app('cues.length'), 3); eq(app('cues[0].look.front.level'), 100, 'pasted into the opening look');
+  key('z', { metaKey:true }); eq(app('cues[0].look.front.level'), 40, 'undo');
+});
+test('pasting with nothing copied does nothing', async () => {
+  await twoFormations(); app('seek(10)'); key('v', { metaKey:true }); eq(app('formations.length'), 2); eq(app('cues.length'), 1);
+});
+
+// ---------- timeline zoom ----------
+const tlv = () => app('tlView()');
+test('zoom the timeline in and out; Fit shows it all', async () => {
+  await twoFormations(); app('seek(0)'); const full = app('timelineLength()');
+  near(tlv().dur, full, 0.001, 'all of it at first'); ok($('tlScroll').hidden, 'no scroll bar when it all fits');
+  const w1 = fBlocks()[1].getBoundingClientRect().width;
+  click('tlZoomIn'); near(tlv().dur, full / 2, 0.001, 'zoomed in twice as far'); ok(!$('tlScroll').hidden, 'a scroll bar to move along');
+  near(fBlocks()[1].getBoundingClientRect().width / w1, 2, 0.05, 'formations twice as wide');
+  click('tlZoomOut'); near(tlv().dur, full, 0.001); click('tlZoomIn'); click('tlZoomIn'); click('tlFit'); near(tlv().dur, full, 0.001, 'Fit');
+});
+test('zoomed in, clicking and dragging on the timeline still land in the right place', async () => {
+  await twoFormations(); click('tlZoomIn'); click('tlZoomIn');   // a quarter of it shows
+  set('tlScroll', 1000); const v = tlv(); ok(v.start > 0, 'scrolled along');
+  const r = $('timeline').getBoundingClientRect(); pointer($('timeline'), 'pointerdown', r.left + r.width / 2, r.top + 6); pointer($('timeline'), 'pointerup', r.left + r.width / 2, r.top + 6);
+  near(app('position()'), v.start + v.dur / 2, 0.01, 'a click goes to the time under the mouse');
+  app('seek(4)'); const e = fMoveEnds()[0].getBoundingClientRect(), perSec = r.width / tlv().dur, x = e.left + e.width / 2, y = e.top + e.height / 2;
+  pointer(fMoveEnds()[0], 'pointerdown', x, y); pointer($('timeline'), 'pointermove', x + perSec * 1.1, y); pointer($('timeline'), 'pointerup', x + perSec * 1.1, y);
+  eq(app('formations[1].move'), 3, 'dragging a move bar end is in seconds of the zoomed timeline');
+});
+test('pinch or ⌘-scroll over the timeline zooms; sideways scrolling moves along', async () => {
+  await twoFormations(); const full = app('timelineLength()'), r = $('timeline').getBoundingClientRect();
+  $('timeline').dispatchEvent(new W.WheelEvent('wheel', { bubbles:true, cancelable:true, deltaY:-100, ctrlKey:true, clientX:r.left + 10, clientY:r.top + 10 }));
+  ok(tlv().dur < full * 0.2, 'a small pinch zooms well in'); const s0 = tlv().start;
+  $('timeline').dispatchEvent(new W.WheelEvent('wheel', { bubbles:true, cancelable:true, deltaX:80, clientX:r.left + 10, clientY:r.top + 10 }));
+  ok(tlv().start > s0, 'moved along');
+});
+// Safari sends a trackpad pinch as gesture events with a scale, not as a scroll
+const gesture = (target, type, scale, x, y) => { const e = new W.Event(type, { bubbles:true, cancelable:true }); Object.assign(e, { scale, clientX:x, clientY:y }); target.dispatchEvent(e); return e; };
+test('a Safari trackpad pinch over the timeline zooms it, and the formations get wider', async () => {
+  await twoFormations(); const full = app('timelineLength()'), r = $('timeline').getBoundingClientRect(), x = r.left + 10, y = r.top + 10;
+  const w1 = fBlocks()[1].getBoundingClientRect().width;
+  const g = gesture($('timeline'), 'gesturestart', 1, x, y); ok(g.defaultPrevented, 'Safari does not zoom the whole page');
+  gesture($('timeline'), 'gesturechange', 1.5, x, y); gesture($('timeline'), 'gesturechange', 2, x, y);
+  $('timeline').dispatchEvent(new W.WheelEvent('wheel', { bubbles:true, cancelable:true, deltaY:-10, ctrlKey:true, clientX:x, clientY:y }));   // not counted twice
+  gesture($('timeline'), 'gestureend', 2, x, y);
+  near(tlv().dur, full / 8, 0.01, 'a pinch twice as wide zooms 8 times as far in');
+  near(fBlocks()[1].getBoundingClientRect().width / w1, 8, 0.2, 'formations 8 times as wide');
+  gesture($('timeline'), 'gesturestart', 1, x, y); gesture($('timeline'), 'gesturechange', 0.5, x, y); gesture($('timeline'), 'gestureend', 0.5, x, y);
+  near(tlv().dur, full, 0.01, 'pinched back in to all of it');
+});
+test('a Safari trackpad pinch over the stage zooms the stage', async () => {
+  const r = $('stage').getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
+  gesture($('stage'), 'gesturestart', 1, x, y); gesture($('stage'), 'gesturechange', 2, x, y); gesture($('stage'), 'gestureend', 2, x, y);
+  ok(app('zoom') > 1.5, 'zoomed in'); click('fitBtn');
+});
+test('a Safari pinch zooms toward where the mouse is, even when Safari leaves out the spot', async () => {
+  await twoFormations(); const r = $('timeline').getBoundingClientRect(), mid = r.left + r.width / 2, y = r.top + 10;
+  const at = app('tlView().start + tlView().dur / 2');
+  pointer($('timeline'), 'pointermove', mid, y);
+  gesture($('timeline'), 'gesturestart', 1, 0, 0); gesture($('timeline'), 'gesturechange', 1.2, 0, 0); gesture($('timeline'), 'gestureend', 1.2, 0, 0);
+  const v = tlv(); near(v.start + v.dur / 2, at, 0.05, 'the time under the mouse stays under the mouse');
+});
+test('the scroll bar keeps up with zooming after it has been used', async () => {
+  await twoFormations(); click('tlZoomIn'); click('tlZoomIn'); set('tlScroll', 1000); $('tlScroll').focus();
+  click('tlZoomOut'); const full = app('timelineLength()'), v = tlv();
+  near(+$('tlScroll').value, Math.round(v.start / (full - v.dur) * 1000), 1, 'the bar shows where the view is');
+});
+test('the zoomed timeline follows the playhead', async () => {
+  await twoFormations(); click('tlZoomIn'); click('tlZoomIn'); click('tlZoomIn'); app('seek(0)');
+  const end = app('timelineLength()'); app(`seek(${end * 0.9})`); const v = tlv();
+  ok(v.start <= end * 0.9 && end * 0.9 <= v.start + v.dur, 'the playhead is in view');
+});
+
+// ---------- path buttons ----------
+const pathBtn = (style, where = 'pathBar') => D.querySelector(`#${where} button[data-style="${style}"]`);
+const bendOf = () => app('formations[1].bend && formations[1].bend[dancers[0].id]');
+test('picking a dancer shows path buttons on the stage, with Straight', async () => {
+  await twoFormations(); app('seek(6)'); pickDancer(0);
+  ok(!$('pathBar').hidden, 'shown on the stage');
+  eq([...D.querySelectorAll('#pathBar button[data-style]')].map(b => b.dataset.style).join(), 'straight,curve,corner,circle,oval,eight');
+  ok(pathBtn('straight').classList.contains('on'), 'straight now');
+  ok(pathBtn('straight', 'pathButtons'), 'the same buttons in the Formations tab');
+  key('Escape'); ok($('pathBar').hidden, 'hidden when nobody is picked');
+  pickDancer(0); app('seek(0)'); ok($('pathBar').hidden, 'no path into the starting positions');
+});
+test('path buttons: curve, sharp corner, circle, oval, and back to straight', async () => {
+  await twoFormations(); app('seek(6)'); pickDancer(0);
+  click(pathBtn('curve')); const b = bendOf(); ok(b && Math.hypot(b.x, b.y) > 0.5 && !b.corner && !b.circle, 'a curve'); eq($('bendStyle').value, 'curve', 'dragging the dot keeps the shape');
+  app('seek(5)'); ok(Math.abs(dancerAt(0).y) > 0.3, 'the dancer leaves the straight line'); app('seek(6)');
+  click(pathBtn('corner')); ok(bendOf().corner, 'a sharp corner'); ok(pathBtn('corner').classList.contains('on'));
+  click(pathBtn('circle')); ok(bendOf().circle); click(pathBtn('oval')); ok(bendOf().oval);
+  ok(pathBtn('eight').disabled, 'a figure-eight is for a dancer who stays in place');
+  click(pathBtn('straight')); ok(!bendOf(), 'straight again');
+  key('z', { metaKey:true }); ok(bendOf() && bendOf().oval, 'undo');
+});
+test('path buttons for a dancer who stays in place: circle, oval or figure-eight, and reverse', async () => {
+  await standStill(); pickDancer(0);
+  ok(pathBtn('curve').disabled && pathBtn('corner').disabled, 'nothing to bend');
+  click(pathBtn('eight')); ok(bendOf().eight); click(pathBtn('circle')); ok(bendOf().circle);
+  const d = bendOf().dir; click('pathReverse'); eq(bendOf().dir, -d, 'the other way round');
+});
+
+
+// ---------- a dancer's path speed, from the bar on the stage ----------
+test('Slower and Faster on the stage change one dancer\'s path speed', async () => {
+  await twoFormations(); app('seek(6)'); pickDancer(0);   // the move is 4 counts
+  eq($('pathCounts').textContent, '4 counts', 'how long the path takes');
+  click('pathSlower'); eq(app('formations[1].timing[dancers[0].id].take'), 5, 'one count slower');
+  eq($('pathCounts').textContent, '5 counts'); eq($('tTake').value, '5', 'the Formations tab agrees');
+  app('seek(6)'); ok(dancerAt(0).x < 5.9, 'not there yet when the others arrive');
+  click('pathFaster'); click('pathFaster'); eq(app('formations[1].timing[dancers[0].id].take'), 3, 'faster');
+  app('seek(5.5)'); near(dancerAt(0).x, 6, 0.05, 'arrives early');
+  click('pathFaster'); click('pathFaster'); click('pathFaster'); eq(app('formations[1].timing[dancers[0].id].take'), 1, 'never under 1 count');
+  ok($('pathFaster').disabled, 'Faster stops at 1 count');
+});
+test('path speed keeps the dancer\'s wait, other dancers keep theirs, and it is undoable', async () => {
+  await twoFormations(); click('addOne'); app('seek(6)'); moveDancer(1, 0, -8);
+  pickDancer(0); set('tWait', 1); set('tTake', 2); click('pathSlower');
+  eq(app('formations[1].timing[dancers[0].id].wait'), 1, 'wait kept'); eq(app('formations[1].timing[dancers[0].id].take'), 3);
+  ok(!app('formations[1].timing[dancers[1].id]'), 'the other dancer is unchanged');
+  key('z', { metaKey:true }); eq(app('formations[1].timing[dancers[0].id].take'), 2, 'undo');
+});
+
+// ---------- formations from a dance video, part 1: line up the music ----------
+function makeWav(seconds, rate, sample) {
+  const n = Math.round(rate * seconds), buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
+  const str = (o, s) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  str(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); str(8, 'WAVEfmt '); v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true);
+  v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, 'data'); v.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, sample(i / rate))) * 20000, true);
+  return buf;
+}
+// a song whose notes start at uneven times, so there is only one place where it lines up
+const songNotes = (() => { let x = 7, t = 0.2; const on = []; while (t < 30) { on.push(t); x = (x * 1103515245 + 12345) % 2147483648; t += 0.15 + (x / 2147483648) * 0.45; } return on; })();
+const songAt = t => { let on = -1; for (const o of songNotes) { if (o <= t) on = o; else break; } return on < 0 ? 0 : Math.exp(-(t - on) * 9) * Math.sin(2 * Math.PI * 330 * t) * 0.8; };
+let noiseX = 1; const noise = () => { noiseX = (noiseX * 16807) % 2147483647; return (noiseX / 2147483647 - 0.5) * 0.06; };
+// the video's sound: a silent opening (just the room), then the song played quieter, with room noise throughout
+const videoSound = (lead, seconds, rate = 16000) => makeWav(seconds, rate, t => (t < lead ? 0 : songAt(t - lead) * 0.5) + noise());
+const samplesOf = async buf => { const a = await new W.OfflineAudioContext(1, 1, 44100).decodeAudioData(buf.slice(0)); return { data: a.getChannelData(0), rate: a.sampleRate }; };
+async function videoWithSong(lead, seconds = 16) {
+  await freshApp();
+  const dt = new W.DataTransfer(); dt.items.add(new W.File([makeWav(12, 8000, songAt)], 'Lost and Found.wav', { type:'audio/wav' }));
+  const inp = $('musicFile'); inp.files = dt.files; inp.dispatchEvent(new W.Event('change', { bubbles:true }));
+  await waitFor(() => app('tracks.length') === 1 && app('tracks[0].peaks'));
+  click('videoBtn'); ok(!$('videoPanel').hidden, 'the Import from video window opens');
+  const vt = new W.DataTransfer(); vt.items.add(new W.File([videoSound(lead, seconds)], 'Rehearsal.mov', { type:'video/quicktime' }));
+  $('videoFile').files = vt.files; $('videoFile').dispatchEvent(new W.Event('change', { bubbles:true }));
+  await waitFor(() => app('videoSync && videoSync.songAt !== undefined'), 15000);
+}
+test('finds where the song starts in a video\'s sound', async () => {
+  const song = await samplesOf(makeWav(12, 8000, songAt)), video = await samplesOf(videoSound(4.37, 18));
+  const r = app('songStartIn')(video, song);
+  near(r.at, 4.37, 0.03, 'the song starts 4.37 seconds in'); ok(r.sure, 'a clear match');
+  const other = await samplesOf(makeWav(18, 16000, () => noise() * 5));
+  ok(!app('songStartIn')(other, song).sure, 'a video without the song is not a clear match');
+});
+test('Import from video: finds the song, the owner marks where the dance starts, and the song is lined up', async () => {
+  await videoWithSong(3);
+  near(app('videoSync.songAt'), 3, 0.03); ok($('videoSongAt').textContent.includes('0:03'), 'tells the owner where the song starts');
+  eq($('videoTrack').value, String(app('tracks[0].id')), 'the dance\'s song is picked');
+  const v = $('videoPlayer'); v.currentTime = 1; await waitFor(() => Math.abs(v.currentTime - 1) < 0.01);
+  click('videoDanceHere'); near(app('videoSync.danceAt'), 1, 0.01, 'the dance starts 1 second in');
+  click('videoLineUp');
+  near(app('tracks[0].start'), 2, 0.03, 'the song starts 2 seconds into the dance, after the silent opening');
+  ok(!$('videoPanel').hidden, 'the window stays open for the next step'); ok($('videoDone').textContent.includes('Lined up'), 'says so in the window too'); ok(D.querySelector('.hint0').textContent.includes('now starts 0:02.0'), 'says what it did');
+  eq(+$('offset').value, 0, 'the silent opening keeps its counts'); eq(+$('restart').value, 2, 'counts start again at 1 with the music');
+  const mid = e => { const r = e.getBoundingClientRect(); return r.top + r.height / 2; };
+  near(mid($('videoBtn')), mid(D.querySelector('#musicFile').closest('label')), 3, 'From video stays on the same row as Add music');
+});
+test('Import from video: the dance can start at the very beginning of the video', async () => {
+  await videoWithSong(2.5); click('videoLineUp'); near(app('tracks[0].start'), 2.5, 0.03);
+});
+test('Import from video: says so when the dance starts after the song has begun, or the song is not found', async () => {
+  await videoWithSong(1);
+  const v = $('videoPlayer'); v.currentTime = 2; await waitFor(() => Math.abs(v.currentTime - 2) < 0.01);
+  click('videoDanceHere'); click('videoLineUp');
+  ok(!$('videoPanel').hidden, 'stays open'); ok($('videoMsg').textContent.includes('before'), 'explains'); eq(app('tracks[0].start'), 0, 'nothing moved');
+});
+test('pulls the sound out of a phone video by itself, for Safari, which cannot read it straight from the video', async () => {
+  const buf = await new Promise((res, rej) => { const x = new XMLHttpRequest(); x.open('GET', 'tests-video.mov'); x.responseType = 'arraybuffer'; x.onload = () => res(x.response); x.onerror = rej; x.send(); });
+  const sound = app('soundFromMovie')(buf);
+  ok(sound && sound.byteLength > 1000, 'found the sound in the video');
+  const a = await new W.OfflineAudioContext(1, 1, 44100).decodeAudioData(sound);
+  near(a.duration, 3, 0.1, 'all 3 seconds of it');
+  const d = a.getChannelData(0); let peak = 0; for (let i = 44100; i < 88200; i++) peak = Math.max(peak, Math.abs(d[i]));
+  ok(peak > 0.08, 'and it is the tone (made at an eighth of full loudness), not silence');
+  ok(!app('soundFromMovie')(new ArrayBuffer(100)), 'nothing found in something that is not a video');
+});
+test('reads the pictures straight from a video file, each at its own moment and the right way up', async () => {
+  // 4 seconds, 30 pictures a second, filmed sideways like a phone; the lower half gets a little brighter in every picture
+  await freshApp();
+  const buf = await new Promise((res, rej) => { const x = new XMLHttpRequest(); x.open('GET', 'tests-pictures.mov'); x.responseType = 'arraybuffer'; x.onload = () => res(x.response); x.onerror = rej; x.send(); });
+  const pics = await app('moviePictures')(new W.File([buf], 'x.mov')); ok(pics, 'can be read');
+  eq(pics.w, 48, 'turned upright'); eq(pics.h, 64);
+  const c = document.createElement('canvas'); c.width = 48; c.height = 64; const g = c.getContext('2d', { willReadFrequently: true });
+  for (const at of [0, 0.5, 0.75, 1, 2.02, 2.03, 3.9, 3.9, 9, 3, 0.5, 2.5, 2.4, 0]) {
+    ok(await pics.draw(g, at, 48, 64), 'a picture at ' + at);
+    const n = Math.min(119, Math.floor(at * 30 + 0.01)), want = (40 + 1.5 * n - 16) * 1.164;
+    near(g.getImageData(24, 48, 1, 1).data[0], want, 5, 'the picture at ' + at); near(g.getImageData(24, 12, 1, 1).data[0], 28, 4, 'the darker half is on top');
+  }
+  pics.close();
+  eq(await app('moviePictures')(new W.File([new Uint8Array(200)], 'y.mov')), null, 'not a video: the app uses the video player instead');
+});
+test('reads the pictures of a newer iPhone video (HEVC), where the browser can', async () => {
+  await freshApp();
+  const buf = await new Promise((res, rej) => { const x = new XMLHttpRequest(); x.open('GET', 'tests-pictures-iphone.mov'); x.responseType = 'arraybuffer'; x.onload = () => res(x.response); x.onerror = rej; x.send(); });
+  const pics = await app('moviePictures')(new W.File([buf], 'x.mov')); if (!pics) return;   // Chrome without a graphics chip cannot: the app uses the video player
+  eq(pics.w + 'x' + pics.h, '480x640', 'upright'); const c = document.createElement('canvas'); c.width = 48; c.height = 64; const g = c.getContext('2d', { willReadFrequently: true });
+  for (const at of [0, 2, 5, 1.5]) { await pics.draw(g, at, 48, 64); near(g.getImageData(24, 48, 1, 1).data[0], (40 + Math.floor(at * 30) - 16) * 1.164, 6, 'at ' + at); }
+  pics.close();
+});
+// ---------- formations from a dance video, part 2: mark the stage ----------
+const labelsFor = (pts, cam) => app('labelCorners')(pts.map(([x, y]) => ({ x, y })), cam, 40, 30).join();
+test('the four corners clicked on a still are named from where the camera was', async () => {
+  await freshApp();
+  // from the front, in the middle: the near (lower) corners are downstage, and stage right is on the left
+  const trap = [[300, 650], [1000, 650], [450, 250], [850, 250]];
+  eq(labelsFor(trap, 'DC'), 'DSR,DSL,USR,USL', 'from the front');
+  eq(labelsFor(trap, 'UC'), 'USL,USR,DSL,DSR', 'from the back: the near corners are upstage, and stage left is on the left');
+  // from the back, in the upstage right corner (the first video): a diamond, nearest corner at the bottom
+  const diamond = [[640, 700], [1200, 380], [640, 200], [80, 380]];
+  eq(labelsFor(diamond, 'UR'), 'USR,DSR,DSL,USL', 'from the upstage right corner');
+  eq(labelsFor(diamond, 'DL'), 'DSL,USL,USR,DSR', 'from the downstage left corner');
+});
+test('a spot on the video becomes feet on the stage', async () => {
+  await freshApp();
+  const img = [{ x:300, y:650 }, { x:1000, y:650 }, { x:450, y:250 }, { x:850, y:250 }], st = [{ x:-20, y:15 }, { x:20, y:15 }, { x:-20, y:-15 }, { x:20, y:-15 }];
+  const H = app('homography')(img, st), at = p => app('applyH')(H, p);
+  img.forEach((p, i) => { near(at(p).x, st[i].x, 1e-6); near(at(p).y, st[i].y, 1e-6); });
+  // where the diagonals of the marked area cross is the middle of the stage
+  const mid = at({ x:650, y:(650 * 400 + 250 * 700) / 1100 });   // the diagonals cross where the near edge (700 wide) and far edge (400 wide) weight it
+  near(mid.x, 0, 1e-6, 'centerline'); near(mid.y, 0, 1e-6, 'center stage');
+});
+async function stillReady(cam) {
+  await videoWithSong(3);
+  set('videoCamera', cam); click('videoStill');
+  await waitFor(() => !$('videoCanvas').hidden);
+}
+// x and y are spots in the video's picture; the picture has a gray border around it for corners just outside it
+function stillSpot(x, y) {
+  const c = $('videoCanvas'), r = c.getBoundingClientRect(), pad = app('videoSync.stage.pad');
+  return [r.left + (x + pad.x) * r.width / c.width, r.top + (y + pad.y) * r.height / c.height];
+}
+function clickStill(x, y) { const [cx, cy] = stillSpot(x, y); pointer($('videoCanvas'), 'pointerdown', cx, cy); pointer($('videoCanvas'), 'pointerup', cx, cy); }
+function dragStill(from, to) {
+  const a = stillSpot(...from), b = stillSpot(...to);
+  pointer($('videoCanvas'), 'pointerdown', ...a); pointer($('videoCanvas'), 'pointermove', ...b); pointer($('videoCanvas'), 'pointerup', ...b);
+}
+const cornerSel = () => [...D.querySelectorAll('#videoCorners select')];
+test('Import from video: mark the stage by clicking its four corners on a still from the video', async () => {
+  await stillReady('UR');
+  const pad = app('videoSync.stage.pad'); eq($('videoCanvas').width, 1280 + 2 * pad.x, 'a still the size of the video (a standard size when the video has no picture), with a border'); ok(pad.x > 0 && pad.y > 0);
+  [[640, 700], [1200, 380], [640, 200], [80, 380]].forEach(([x, y]) => clickStill(x, y));
+  eq(cornerSel().map(s => s.value).join(), 'USR,DSR,DSL,USL', 'named from the upstage right corner');
+  const H = app('videoSync.stage.H'), W2 = app('+$("w").value') / 2, D2 = app('+$("d").value') / 2;
+  const p = app('applyH')(H, { x:640, y:700 }); near(p.x, -W2, 1e-6); near(p.y, -D2, 1e-6, 'the nearest corner is upstage right');
+  ok($('videoStageMsg').textContent.includes('grid'), 'tells the owner to check the stage grid drawn over the video');
+});
+test('Import from video: a corner name can be changed by hand, never used twice, and Start over clears', async () => {
+  await stillReady('UR');
+  [[640, 700], [1200, 380], [640, 200], [80, 380]].forEach(([x, y]) => clickStill(x, y));
+  set(cornerSel()[0], 'DSR');
+  ok($('videoStageMsg').textContent.includes('once'), 'each corner only once'); ok(!app('videoSync.stage.H'), 'no stage until the names are fixed');
+  set(cornerSel()[1], 'USR'); ok(app('videoSync.stage.H'), 'fixed by hand');
+  const p = app('applyH')(app('videoSync.stage.H'), { x:640, y:700 }); ok(p.y > 0, 'the nearest corner is now downstage');
+  set('videoCamera', 'UR'); eq(cornerSel()[0].value, 'DSR', 'names changed by hand are kept');
+  click('videoClearCorners'); eq(cornerSel().length, 0, 'cleared'); ok(!app('videoSync.stage.H'));
+});
+test('Import from video: a corner just outside the picture can be clicked in the border, and corners can be dragged', async () => {
+  await stillReady('UR');
+  [[640, 700], [1500, 380], [640, 200], [80, 380]].forEach(([x, y]) => clickStill(x, y));   // one corner off the right edge
+  near(app('videoSync.stage.points[1].x'), 1500, 1, 'a corner outside the picture');
+  dragStill([1500, 380], [1200, 380]); near(app('videoSync.stage.points[1].x'), 1200, 1, 'dragged into place');
+  eq(app('videoSync.stage.points.length'), 4, 'dragging does not add a corner');
+  const p = app('applyH')(app('videoSync.stage.H'), { x:1200, y:380 }), W2 = app('+$("w").value') / 2, D2 = app('+$("d").value') / 2;
+  near(p.x, -W2, 1e-6); near(p.y, D2, 1e-6, 'the stage follows the dragged corner');
+});
+// ---------- formations from a dance video, part 3: find the dancers ----------
+test('the person finder loads from the files next to the app, with no internet', async () => {
+  await freshApp();
+  const finder = await app('personFinder()');
+  ok(finder && typeof (finder.people || finder.detect) === 'function', 'loaded');   // the newer one with a graphics chip, the older one without
+  const c = D.createElement('canvas'); c.width = 320; c.height = 240;
+  eq(finder.people ? (await finder.people(c, 320, 240)).length : finder.detect(c).detections.length, 0, 'nobody in an empty picture');
+  await app('lookFinder()'); eq(app('["ORT_WASM", "DFINE", "OSNET"].filter(k => window[k]).join()'), '', 'the files are let go of once started (they are large)');
+  eq(app('[...document.scripts].filter(s => s.crossOrigin).length'), 0, 'no file is asked for as if from another website (Safari refuses that for files on this computer)');
+});
+test('the video is searched in overlapping pieces that cover the floor, so far-away dancers are big enough to find', async () => {
+  await freshApp();
+  const tiles = app('findTiles')([{ x:-350, y:1300 }, { x:2350, y:975 }, { x:955, y:716 }, { x:340, y:752 }], 1920, 1080);
+  ok(tiles.length >= 4, 'several pieces'); tiles.forEach(t => { eq(t.w, t.h, 'square'); ok(t.w >= 540 && t.w <= 1080); ok(t.x >= 0 && t.x + t.w <= 1920 && t.y >= 0 && t.y + t.h <= 1080, 'inside the picture'); });
+  eq(Math.min(...tiles.map(t => t.x)), 0); eq(Math.max(...tiles.map(t => t.x + t.w)), 1920, 'the whole width');
+  ok(Math.min(...tiles.map(t => t.y)) < 716 - 250, 'room above the far side of the floor for a dancer\'s body'); eq(Math.max(...tiles.map(t => t.y + t.h)), 1080, 'down to the bottom');
+});
+test('the same person found in two pieces counts once, and a piece that cuts a person off loses to a whole view', async () => {
+  await freshApp();
+  const m = app('mergeFound')([
+    { box:[100, 100, 50, 150], s:0.8, cut:false }, { box:[104, 102, 48, 146], s:0.6, cut:false },   // the same person twice
+    { box:[300, 100, 50, 150], s:0.9, cut:true }, { box:[300, 100, 52, 200], s:0.7, cut:false },    // cut off by a piece's edge, and whole
+    { box:[600, 100, 40, 120], s:0.5, cut:false } ]);
+  eq(m.length, 3); eq(m.map(b => b.box[0]).sort((a, b) => a - b).join(), '100,300,600'); eq(m.find(b => b.box[0] === 300).box[3], 200, 'the whole view is kept');
+  // two dancers, one partly in front of the other, found in the same piece: both kept
+  eq(app('mergeFound')([{ box:[100, 100, 60, 180], s:0.8, cut:false, tile:0 }, { box:[110, 105, 55, 175], s:0.6, cut:false, tile:0 }]).length, 2, 'two dancers overlapping');
+});
+async function markedStage() {
+  await stillReady('DC');
+  [[300, 650], [1000, 650], [450, 250], [850, 250]].forEach(([x, y]) => clickStill(x, y));   // from the front: DSR, DSL, USR, USL
+  ok(app('videoSync.stage.H'), 'stage marked');
+}
+// a stand-in for the person finder: one dancer walking from stage right to stage left along the center line,
+// the same dancer found twice by overlapping pieces, and a reflection in a mirror beyond the downstage edge
+function fakeFinder() {
+  const v = $('videoPlayer');
+  app('lookFinderStub = { looks: async (src, boxes) => boxes.map(() => Array.from({ length: 512 }, (_, q) => q % 5 / 5)) }');
+  app('personFinderStub = { detect: c => { const slow = performance.now() + 4; while (performance.now() < slow); const t = videoPlayer.currentTime, H = videoSync.stage.Hi, p = applyH(H, { x: -10 + t, y: 0 }), r = applyH(H, { x: 0, y: 20 }), tile = findTileNow;'
+    + ' const out = []; const add = (q, h) => { const x = q.x - 20 - tile.x, y = q.y - h - tile.y; if (x >= 0 && y >= 0 && x + 40 <= tile.w && q.y - tile.y <= tile.h) out.push({ boundingBox: { originX: x, originY: y, width: 40, height: h }, categories: [{ score: 0.8, categoryName: "person" }] }); };'
+    + ' add(p, 120); add(r, 100); return { detections: out }; } }');
+}
+test('Import from video: Find the dancers goes through the video and keeps everyone on the stage', async () => {
+  await markedStage(); fakeFinder();
+  eq(+$('videoDancers').value, 6, 'six dancers unless the dance already has its cast');
+  click('videoFind'); ok(!$('videoStop').hidden, 'a Stop button while it works');
+  await waitFor(() => app('videoSync.finding === false'), 20000);
+  const found = app('videoSync.found'), dur = app('videoPlayer.duration');
+  ok(found.length >= Math.floor(dur / 0.25) - 1, `about 4 moments a second (${found.length})`);
+  ok(found.every(f => f.people.length === 1), 'one person each time: the twice-found dancer counts once and the reflection is left out');
+  const at = found.find(f => Math.abs(f.t - 4) < 0.01); near(at.people[0].x, -6, 0.1, 'where the dancer is on stage'); near(at.people[0].y, 0, 0.1);
+  ok($('videoFindMsg').textContent.includes('Found'), 'says how it went'); eq($('videoFill').style.width, '100%');
+});
+test('Find the dancers looks at the pictures in the file, so a stuck video player cannot spoil it', async () => {
+  await markedStage(); fakeFinder();
+  const buf = await new Promise((res, rej) => { const x = new XMLHttpRequest(); x.open('GET', 'tests-pictures.mov'); x.responseType = 'arraybuffer'; x.onload = () => res(x.response); x.onerror = rej; x.send(); });
+  W.testFile = new W.File([buf], 'x.mov'); app('videoSync.file = testFile'); W.shades = [];
+  app('personFinderStub = { detect: c => { if (findTileNow.x === 0) shades.push(c.getContext("2d").getImageData(Math.round(c.width / 2), c.height - 5, 1, 1).data[0]); return { detections: [] }; } }');
+  const before = app('videoPlayer.currentTime');
+  click('videoFind'); await waitFor(() => app('videoSync.found && videoSync.found.length > 14'), 20000); click('videoStop'); await waitFor(() => app('videoSync.finding === false'), 5000);
+  const s = W.shades.filter((x, i) => !i || x !== W.shades[i - 1]); ok(s.length >= 12 && s.every((x, i) => !i || x > s[i - 1]), `a new picture each time (${W.shades.slice(0, 20)})`);
+  eq(app('videoPlayer.currentTime'), before, 'the player was left alone');
+});
+test('Find the dancers says so when the video seems stuck on one picture', async () => {
+  await markedStage(); fakeFinder();
+  app('personFinderStub = { detect: c => { const q = applyH(videoSync.stage.Hi, { x: 0, y: 0 }), t = findTileNow, x = q.x - 20 - t.x, y = q.y - 120 - t.y; return { detections: x >= 0 && y >= 0 && x + 40 <= t.w && y + 120 <= t.h ? [{ boundingBox: { originX: x, originY: y, width: 40, height: 120 }, categories: [{ score: 0.8 }] }] : [] }; } }');
+  click('videoFind'); await waitFor(() => app('videoSync.finding === false'), 20000);
+  ok($('videoFindMsg').textContent.includes('stuck'), $('videoFindMsg').textContent);
+});
+test('the newer person finder: overlapping dancers are kept apart, the same one found twice counts once', async () => {
+  await freshApp();
+  const k = app('oneEach')([{ box: [100, 100, 60, 180], s: 0.9 }, { box: [103, 102, 60, 178], s: 0.6 }, { box: [130, 105, 60, 180], s: 0.5 }]);
+  eq(k.length, 2); eq(k[0].s, 0.9);
+  await markedStage(); fakeFinder();
+  app('personFinderStub = { people: async (src, w, h) => { const q = applyH(videoSync.stage.Hi, { x: 5 - videoSync.found.length * 0.1, y: 2 }); return [{ box: [q.x - 20, q.y - 120, 40, 120].map(Math.round), s: 0.8 }]; } }');
+  click('videoFind'); await waitFor(() => app('videoSync.finding === false'), 20000);
+  const f = app('videoSync.found'); ok(f.every(x => x.people.length === 1), 'one each time'); near(f[10].people[0].x, 4, 0.15); near(f[10].people[0].y, 2, 0.15);
+});
+// a room with plenty in it, to tell how the camera has moved
+function roomPicture(w, h) {
+  const c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d'); g.fillStyle = '#888'; g.fillRect(0, 0, w, h);
+  let s = 5; const r = () => (s = s * 16807 % 2147483647) / 2147483647;
+  for (let i = 0; i < 160; i++) { const v = Math.round(r() * 255); g.fillStyle = `rgb(${v},${v},${v})`; g.fillRect(r() * w - 20, r() * h - 20, w * (0.02 + r() * 0.1), h * (0.02 + r() * 0.12)); }
+  return c;
+}
+test('the app measures how the camera has turned since the still', async () => {
+  await freshApp();
+  const room = roomPicture(1280, 720), c = document.createElement('canvas'); c.width = 1280; c.height = 720; const g = c.getContext('2d');
+  const cam = app('cameraWatch')(room, []);
+  for (const [dx, dy, a] of [[0, 0, 0], [45, -20, 0.01], [70, 10, 0.02], [-60, 30, -0.015]]) {
+    g.fillStyle = '#000'; g.fillRect(0, 0, 1280, 720); g.setTransform(Math.cos(a), Math.sin(a), -Math.sin(a), Math.cos(a), dx, dy); g.drawImage(room, 0, 0); g.setTransform(1, 0, 0, 1, 0, 0);
+    ok(cam.look(c), 'measured');
+    const x = 700, y = 450, p = cam.back({ x: Math.cos(a) * x - Math.sin(a) * y + dx, y: Math.sin(a) * x + Math.cos(a) * y + dy });
+    near(p.x, x, 2.5, `moved ${dx},${dy}`); near(p.y, y, 2.5);
+  }
+});
+test('Find the dancers: a dancer standing still stays in place when the camera turns, and names given before are kept', async () => {
+  await markedStage(); fakeFinder();
+  const st = app('videoSync.stage'), w = st.still.width, h = st.still.height, room = roomPicture(w, h); st.still.getContext('2d').drawImage(room, 0, 0);
+  W.room = room; W.turned = 0;
+  app('moviePictures = async () => ({ w: room.width, h: room.height, close() {}, draw: async (g, t, w, h) => { turned = Math.min(60, t * 4); g.fillStyle = "#000"; g.fillRect(0, 0, w, h); g.drawImage(room, turned, 0, w, h); return true; } })');
+  app('personFinderStub = { people: async () => { const q = applyH(videoSync.stage.Hi, { x: 3, y: 2 }); return [{ box: [q.x - 20 + turned, q.y - 120, 40, 120].map(Math.round), s: 0.8 }]; } }');
+  app('addDancer("Bea"); showCast();');
+  const q = app('applyH')(st.Hi, { x: 3, y: 2 }), id = app('dancers[0].id');
+  // an old search, before the app allowed for the camera: 8 seconds in, Bea seemed to be somewhere else
+  W.old = [{ t: 8, people: [{ x: 6.5, y: 2, s: 0.8, box: [Math.round(q.x - 20 + 32), Math.round(q.y - 120), 40, 120] }] }];
+  app('videoSync.found = old; videoSync.names = [{ t: 8, id: dancers[0].id, x: 6.5, y: 2 }]');
+  click('videoFind'); await waitFor(() => app('videoSync.finding === false'), 20000);
+  const f = app('videoSync.found'); ok(f.length > 20); f.forEach(m => { near(m.people[0].x, 3, 0.35, 'at ' + m.t); near(m.people[0].y, 2, 0.35); });
+  const s = app('videoSync.names[0]'); near(s.x, 3, 0.35, 'the name moved to the right spot'); eq(app('videoSync.follow').at[id][30].j, 0, 'Bea is followed');
+});
+test('Find the dancers: if it fails partway, or the page is reloaded, the earlier results and names are still there', async () => {
+  await markedStage(); fakeFinder(); app('addDancer("Bea")');
+  app('videoSync.found = [{ t: 1, people: [{ x: 2, y: 2, s: 1, box: [100, 100, 40, 120] }] }]; videoSync.names = [{ t: 1, id: dancers[0].id, x: 2, y: 2, box: [100, 100, 40, 120] }]');
+  W.calls = 0; app('personFinderStub = { people: async () => { if (++calls > 12) throw new Error("The graphics chip stopped"); await new Promise(r => setTimeout(r, 20)); return [{ box: [300 + calls, 300, 40, 120], s: 0.8 }]; } }');
+  click('videoFind'); await waitFor(() => app('videoSync.found.length > 6'), 5000);
+  app('autosave()'); const mid = JSON.parse(W.localStorage.getItem('current')).video;
+  eq(mid.found.length, 1, 'a reload now would bring back the earlier results'); eq(mid.names[0].x, 2);
+  await waitFor(() => app('videoSync.finding === false'), 10000);
+  eq(app('videoSync.found.length'), 1, 'the earlier results are back'); eq(app('videoSync.names[0].x'), 2, 'and the name'); eq(app('Object.keys(videoSync.names[0]).includes("moved")'), false);
+  ok(!$('videoFind').disabled && $('videoStop').hidden, 'and it can be tried again'); ok($('videoFindMsg').textContent.includes('earlier results are kept'), $('videoFindMsg').textContent);
+});
+test('Import from video: Stop keeps what was found so far', async () => {
+  await markedStage(); fakeFinder();
+  click('videoFind'); await waitFor(() => app('videoSync.found && videoSync.found.length > 5'), 10000);
+  click('videoStop'); await waitFor(() => app('videoSync.finding === false'), 5000);
+  const n = app('videoSync.found.length'); ok(n > 5 && n < app('Math.floor(videoPlayer.duration / 0.25)'), 'part of the video'); ok($('videoFindMsg').textContent.includes('Stopped'));
+});
+test('the dance remembers the video work: the music line-up, the stage and the dancers found', async () => {
+  await markedStage(); fakeFinder(); click('videoLineUp');
+  click('videoFind'); await waitFor(() => app('videoSync.finding === false'), 20000);
+  const saved = JSON.parse(W.localStorage.getItem('current')).video;
+  ok(saved && saved.name === 'Rehearsal.mov', 'kept with the dance'); eq(saved.stage.points.length, 4); ok(saved.found.length > 30); near(saved.songAt, 3, 0.03);
+  const data = await app('danceData()'); ok(data.video && data.video.found.length > 30, 'and in saved dance files');
+  await loadApp(); await waitFor(() => app('tracks.length') === 1); click('videoBtn');
+  ok($('videoMsg').textContent.includes('Rehearsal.mov'), 'after a reload, asks for the same video to carry on');
+  eq(app('videoSaved.found.length'), saved.found.length);
+});
+test('the dance is still saved when a long video leaves too much to remember', async () => {
+  await freshApp();
+  const people = Array.from({ length: 6 }, (_, k) => ({ x: k, y: 1, s: 0.8, box: [1, 2, 3, 4], c: [1, 2, 3, 4, 5, 6], e: 'A'.repeat(172) }));
+  W.longVideo = { name: 'long.mov', names: [{ t: 1, id: 1, x: 0, y: 0 }], found: Array.from({ length: 6000 }, (_, i) => ({ t: i / 4, people })) };
+  app('videoSaved = longVideo; addDancer("Zed"); autosave();');
+  const s = JSON.parse(W.localStorage.getItem('current'));
+  ok(s.dancers.some(d => d.name === 'Zed'), 'the dance is saved'); eq(s.video.names.length, 1, 'and the names given');
+  W.localStorage.removeItem('current');
+});
+test('a shared page leaves out what recognizes each dancer in the video', async () => {
+  await freshApp();
+  app('addDancer("Zed"); videoSaved = { name: "x.mov", names: [], found: [{ t: 1, people: [{ x: 0, y: 0, s: 1, box: [1, 2, 3, 4], c: [1, 2, 3, 4, 5, 6], e: "LOOKLOOK" }] }] }');
+  const page = await app('sharePage()'); ok(page.includes('Zed') && !page.includes('LOOKLOOK'), 'not in the shared page');
+  ok(JSON.stringify(await app('danceData()')).includes('LOOKLOOK'), 'but kept in the saved dance');
+});
+test('Import from video: asks for the song first when the dance has no music', async () => {
+  await freshApp(); click('videoBtn'); ok($('videoMsg').textContent.includes('Add music'), 'add the song first');
+  click('videoClose'); ok($('videoPanel').hidden);
+});
+
+// ---------- formations from a dance video, part 4: follow and name the dancers ----------
+const RED = [200, 40, 40, 60, 60, 60], BLUE = [40, 60, 200, 60, 60, 60], BLACK = [30, 30, 30, 30, 30, 30];
+// moments 4 a second; each moment lists the people found as [x, y, color]
+const moments = list => list.map((people, i) => ({ t: i * 0.25, people: people.map(([x, y, c]) => ({ x, y, c: c || BLACK, s: 0.8, box: [0, 0, 10, 10] })) }));
+const spotOf = (f, id, i) => f.at[id][i];
+test('following: two dancers who meet and then go back the way they came keep their names, told apart by their colors', async () => {
+  await freshApp();
+  const list = [];
+  for (let i = 0; i < 40; i++) {
+    const a = i < 16 ? -6 + i * 0.4 : i < 24 ? 0 : -(i - 23) * 0.4, b = i < 16 ? 6 - i * 0.4 : i < 24 ? 0.3 : (i - 23) * 0.4;
+    if (i >= 18 && i < 22) list.push([[0.15, 0, [120, 50, 120, 60, 60, 60]]]);   // so close they are found as one
+    else list.push(i % 2 ? [[b, 0, BLUE], [a, 0, RED]] : [[a, 0, RED], [b, 0, BLUE]]);
+  }
+  const f = app('followDancers')(moments(list), [{ t: 0, id: 1, x: -6, y: 0 }, { t: 0, id: 2, x: 6, y: 0 }]);
+  near(spotOf(f, 1, 39).x, -6.4, 0.01, 'the red dancer went back to the left'); near(spotOf(f, 2, 39).x, 6.4, 0.01, 'the blue dancer went back to the right');
+  near(spotOf(f, 1, 10).x, -2, 0.01); near(spotOf(f, 2, 10).x, 2, 0.01, 'and before they met');
+  ok(f.check.some(t => t >= 5 && t <= 7), `the moment they part is listed to check (${f.check})`);
+});
+test('following: a dancer hidden for two seconds is picked up again, with the hidden moments filled in between', async () => {
+  await freshApp();
+  const list = [];
+  for (let i = 0; i < 30; i++) {
+    const x = -8 + i * 0.3, people = [];
+    if (i < 10 || i >= 18) people.push([x, 2]);
+    if (i >= 12) people.push([8, -6]);   // someone else, far away, appears while the dancer is hidden
+    list.push(people);
+  }
+  const f = app('followDancers')(moments(list), [{ t: 0, id: 7, x: -8, y: 2 }]);
+  near(spotOf(f, 7, 25).x, -8 + 25 * 0.3, 0.01, 'found again after being hidden'); eq(spotOf(f, 7, 25).j, 0);
+  eq(spotOf(f, 7, 14).j, -1, 'hidden'); near(spotOf(f, 7, 14).x, -8 + 14 * 0.3, 0.05, 'the hidden moments are filled in along the way'); near(spotOf(f, 7, 14).y, 2, 0.01);
+});
+test('following: a dancer named partway through the video is followed back to the start as well', async () => {
+  await freshApp();
+  const list = [];
+  for (let i = 0; i < 24; i++) list.push([[-4 + i * 0.1, 0], [4, 4 - i * 0.05]]);
+  const f = app('followDancers')(moments(list), [{ t: 0, id: 1, x: -4, y: 0 }, { t: 5, id: 2, x: 4, y: 3 }]);
+  near(spotOf(f, 2, 0).x, 4, 0.01, 'the second dancer at the start'); near(spotOf(f, 2, 0).y, 4, 0.01); eq(spotOf(f, 2, 0).j, 1);
+  near(spotOf(f, 1, 23).x, -4 + 2.3, 0.01);
+});
+test('following: naming a dancer again fixes a mix-up from that moment on, and the other dancer is put right too', async () => {
+  await freshApp();
+  const list = [];   // two dancers in the same black cross over; anyone could mix them up
+  for (let i = 0; i < 40; i++) { const a = -6 + i * 0.3; list.push([[a, 0.1], [-a, -0.1]]); }
+  const names = [{ t: 0, id: 1, x: -6, y: 0.1 }, { t: 0, id: 2, x: 6, y: -0.1 }];
+  const before = app('followDancers')(moments(list), names);
+  const wrongWay = spotOf(before, 1, 39).x < 0;   // after crossing, dancer 1 is on the left: the app guessed they turned back
+  const fix = names.concat({ t: 30 * 0.25, id: 1, x: wrongWay ? 3 : -3, y: wrongWay ? 0.1 : -0.1 });
+  const after = app('followDancers')(moments(list), fix);
+  near(spotOf(after, 1, 35).x, wrongWay ? 4.5 : -4.5, 0.01, 'dancer 1 follows the fix'); near(spotOf(after, 2, 35).x, wrongWay ? -4.5 : 4.5, 0.01, 'and dancer 2 takes the other spot');
+  near(spotOf(after, 1, 5).x, -4.5, 0.01, 'before the fix nothing changes');
+});
+test('finding the dancers notes the colors each person wears, to tell dancers apart', async () => {
+  await markedStage(); fakeFinder();
+  click('videoFind'); await waitFor(() => app('videoSync.finding === false'), 20000);
+  const p = app('videoSync.found').find(f => f.people.length).people[0];
+  ok(Array.isArray(p.c) && p.c.length === 6 && p.c.every(v => v >= 0 && v <= 255), `top and bottom colors (${p.c})`);
+});
+// a look is what the look finder (OSNet) notes about a person: 512 numbers; two people who look alike have looks that point the same way
+const lookAt = k => Array.from({ length: 512 }, (_, q) => q === k * 2 ? 1 : 0.02);
+test('following: two dancers in the same colors who meet and part are told apart by their looks', async () => {
+  await freshApp();
+  const A = app('lookText')(lookAt(3)), B = app('lookText')(lookAt(40)), list = [];
+  ok(typeof A === 'string' && A.length < 200, `a look is kept as short text (${A.length})`);
+  near(app('lookGap')(app('lookOf')(A), app('lookOf')(app('lookText')(lookAt(3)))), 0, 0.01, 'the same look'); ok(app('lookGap')(app('lookOf')(A), app('lookOf')(B)) > 0.5, 'different looks');
+  for (let i = 0; i < 40; i++) {
+    const a = i < 16 ? -6 + i * 0.4 : i < 24 ? 0 : -(i - 23) * 0.4, b = i < 16 ? 6 - i * 0.4 : i < 24 ? 0.3 : (i - 23) * 0.4;
+    // the same black clothes, so colors cannot help; they cross paths but each goes back the way they came
+    if (i >= 18 && i < 22) list.push([[0.15, 0]]);
+    else list.push([[a, 0, BLACK, A], [b, 0, BLACK, B]]);
+  }
+  const m = moments(list); m.forEach((f, i) => f.people.forEach((p, k) => { if (list[i][k][3]) p.e = list[i][k][3]; }));
+  const f = app('followDancers')(m, [{ t: 0, id: 1, x: -6, y: 0 }, { t: 0, id: 2, x: 6, y: 0 }]);
+  near(spotOf(f, 1, 39).x, -6.4, 0.01, 'dancer 1 went back to the left'); near(spotOf(f, 2, 39).x, 6.4, 0.01, 'dancer 2 went back to the right');
+});
+test('following: a long stretch that clearly looks like a dancer is theirs, even if a stray sighting was closer', async () => {
+  await freshApp();
+  const A = app('lookText')(lookAt(3)), B = app('lookText')(lookAt(40)), list = [];
+  for (let i = 0; i < 50; i++) {
+    const people = [[10, 8, BLACK, B]]; if (i < 8) people.push([-10, 0, BLACK, A]);
+    if (i === 12) people.push([-9.5, 0, BLACK, null]);   // a stray sighting (a bag, a reflection) where dancer 1 was last seen
+    if (i >= 11) people.push([6, -8, BLACK, A]);         // dancer 1 really came back into view over here
+    list.push(people);
+  }
+  const m = moments(list); m.forEach((f, i) => f.people.forEach((p, k) => { if (list[i][k][3]) p.e = list[i][k][3]; }));
+  const f = app('followDancers')(m, [{ t: 0, id: 1, x: -10, y: 0 }, { t: 0, id: 2, x: 10, y: 8 }]);
+  ok(f.at[1].slice(13).every(p => p.j >= 0 && p.x === 6), `followed over there (${f.at[1][30].x})`); ok(f.at[2].every(p => p.x === 10), 'the other dancer is unchanged');
+});
+test('finding the dancers notes how each person looks, to tell dancers apart', async () => {
+  await markedStage(); fakeFinder();
+  app('lookFinderStub = { looks: async (src, boxes) => boxes.map(() => Array.from({ length: 512 }, (_, q) => q % 7 / 7)) }');
+  click('videoFind'); await waitFor(() => app('videoSync.finding === false'), 20000);
+  const people = app('videoSync.found').flatMap(f => f.people);
+  ok(people.length && people.every(p => typeof p.e === 'string' && p.e.length > 100), 'each person has a look');
+  await waitFor(() => !$('videoNameCanvas').hidden, 5000);
+  ok(!$('videoNameMsg').textContent.includes('again'), `no need to find again (${$('videoNameMsg').textContent})`);
+  app('videoSync.found.forEach(f => f.people.forEach(p => delete p.e)); showNaming();');
+  ok($('videoNameMsg').textContent.includes('Find the dancers again'), `found before looks were noted: asks to find again (${$('videoNameMsg').textContent})`);
+});
+// x and y are spots in the video's picture
+function nameSpot(x, y) { const c = $('videoNameCanvas'), r = c.getBoundingClientRect(); return [r.left + x * r.width / c.width, r.top + y * r.height / c.height]; }
+function clickName(x, y) { const [cx, cy] = nameSpot(x, y); pointer($('videoNameCanvas'), 'pointerdown', cx, cy); pointer($('videoNameCanvas'), 'pointerup', cx, cy); }
+async function foundOne() {
+  await markedStage(); fakeFinder();
+  click('videoFind'); await waitFor(() => app('videoSync.finding === false'), 20000);
+  await waitFor(() => !$('videoNameCanvas').hidden, 5000);
+}
+test('Import from video: click a dancer on the picture, give them a new name, and the app follows them through the video', async () => {
+  await foundOne();
+  const t = app('videoSync.nameAt'), person = app('videoSync.found').find(f => Math.abs(f.t - t) < 1e-6).people[0];
+  ok($('videoNamePick').hidden, 'nothing picked yet');
+  clickName(person.box[0] + person.box[2] / 2, person.box[1] + person.box[3] / 2);
+  ok(!$('videoNamePick').hidden, 'asks who this is');
+  set('videoNewName', 'Ana'); click('videoNameAdd');
+  eq(app('dancers.length'), 1, 'added to the cast'); eq(app('dancers[0].name'), 'Ana');
+  const id = app('dancers[0].id'), f = app('videoSync.follow');
+  ok(f && f.at[id], 'followed'); ok(f.at[id].filter(p => p.j >= 0).length > f.t.length * 0.9, 'seen in nearly every moment');
+  ok($('videoNameMsg').textContent.includes('1 of 6'), `says how many are named (${$('videoNameMsg').textContent})`);
+  ok($('videoNamePick').hidden, 'done picking');
+});
+test('Import from video: pick a name from the cast; moving to another moment shows the names there; the dance remembers them', async () => {
+  await foundOne();
+  app('addDancer("Bea"); addDancer("Cal"); showCast();');
+  const t = app('videoSync.nameAt'), person = app('videoSync.found').find(f => Math.abs(f.t - t) < 1e-6).people[0];
+  clickName(person.box[0] + person.box[2] / 2, person.box[1] + person.box[3] / 2);
+  const opts = [...$('videoNameSel').options].map(o => o.textContent); ok(opts.includes('Bea') && opts.includes('Cal'), 'the cast to pick from');
+  set('videoNameSel', String(app('dancers[1].id')));
+  ok(app('videoSync.follow.at[dancers[1].id]'), 'Cal is followed');
+  // move to a later moment: the label there is Cal
+  set('videoNameTime', String(app('videoSync.found[20].t'))); await waitFor(() => Math.abs(app('videoSync.nameAt') - app('videoSync.found[20].t')) < 1e-6, 3000);
+  ok(app('nameLabels().some(l => l.name === "Cal")'), 'Cal is labeled at the later moment');
+  const saved = JSON.parse(W.localStorage.getItem('current')).video;
+  eq(saved.names.length, 1, 'kept with the dance'); eq(saved.names[0].id, app('dancers[1].id'));
+});
+
+test('following: a person marked Not in the dance is never given a dancer\'s name', async () => {
+  await freshApp();
+  const list = [];   // the dancer walks toward someone watching and is hidden for a moment beside them
+  for (let i = 0; i < 30; i++) { const people = [[5, 3]]; if (i < 12 || i >= 22) people.unshift([-3 + Math.min(i, 12) * 0.5, 0]); list.push(people); }
+  const f = app('followDancers')(moments(list), [{ t: 0, id: 1, x: -3, y: 0 }, { t: 0, id: 'x', x: 5, y: 3 }]);
+  ok(f.at[1].slice(12, 22).every(p => p.j < 0), 'with it, the dancer stays hidden instead');
+  eq(f.at[1][25].j, 0, 'and is found again when back in view');
+  ok(f.ignore[25].includes(1), 'the watcher is kept as not in the dance');
+});
+test('following: a dancer who leaves at the edge of the stage is off stage until someone walks in from the edge', async () => {
+  await freshApp();
+  const list = [];
+  for (let i = 0; i < 40; i++) {
+    const people = [[-12, 0]];   // another dancer, never named, standing still
+    if (i < 10) people.push([-14 - i * 0.5, 2]);   // walks off at stage right
+    if (i >= 30) people.push([-19.5 + (i - 30) * 0.5, 4]);   // walks back on
+    list.push(people);
+  }
+  const f = app('followDancers')(moments(list), [{ t: 0, id: 1, x: -14, y: 2 }], 40, 30);
+  ok(f.at[1].slice(12, 30).every(p => p.off && p.j < 0), 'off stage, not mistaken for the dancer standing nearby');
+  eq(f.at[1][33].j, 1, 'back on when someone walks in'); ok(!f.at[1][33].off);
+});
+test('following: two names that land on one person after finding again: the closer name keeps them', async () => {
+  await freshApp();
+  const list = []; for (let i = 0; i < 24; i++) list.push(i < 8 ? [[0, 0]] : [[0, 0], [6, 0]]);   // the second dancer is hidden at first
+  const names = [{ t: 1, id: 1, x: 0.1, y: 0 }, { t: 1, id: 2, x: 1.2, y: 0 }, { t: 4, id: 2, x: 6, y: 0 }];
+  for (const n of [names, [names[1], names[0], names[2]]]) {
+    const f = app('followDancers')(moments(list), n);
+    eq(f.at[1][4].j, 0, 'the closer name'); eq(f.at[1][20].j, 0); eq(f.at[2][4].j, -1, 'the other is hidden'); eq(f.at[2][20].j, 1);
+  }
+});
+test('following: a dancer marked off stage stays off until named again', async () => {
+  await freshApp();
+  const list = [];
+  for (let i = 0; i < 30; i++) list.push([[0, 0]]);   // someone stays at center the whole time
+  const f = app('followDancers')(moments(list), [{ t: 0, id: 1, x: 0, y: 0 }, { t: 2, id: 1, off: true }, { t: 5, id: 1, x: 0, y: 0 }]);
+  eq(f.at[1][4].j, 0, 'on stage at first'); ok(f.at[1].slice(8, 20).every(p => p.off && p.j < 0), 'off stage from the moment marked');
+  eq(f.at[1][22].j, 0, 'on again once named again');
+});
+test('Import from video: the naming picture comes straight from the file, so it always matches the outlines', async () => {
+  await foundOne();
+  const buf = await new Promise((res, rej) => { const x = new XMLHttpRequest(); x.open('GET', 'tests-pictures.mov'); x.responseType = 'arraybuffer'; x.onload = () => res(x.response); x.onerror = rej; x.send(); });
+  W.testFile = new W.File([buf], 'x.mov'); app('videoSync.file = testFile; videoSync.pics = null');
+  for (const at of [3, 1, 2]) {
+    app('showNaming')(at); const c = $('videoNameCanvas'), n = Math.floor(app('videoSync.nameAt') * 30 + 0.01), want = (40 + 1.5 * n - 16) * 1.164;
+    await waitFor(() => Math.abs(c.getContext('2d').getImageData(3, c.height - 5, 1, 1).data[0] - want) < 6, 3000);
+  }
+});
+test('naming: name tags in a crowd never cover each other, and dancers with the same color get their own', async () => {
+  await freshApp();
+  const tags = app('placeTags')([[100, 200, 80], [130, 205, 70], [150, 198, 90], [160, 200, 60], [500, 200, 80], [10, 5, 80]].map(([x, y, w]) => ({ x, y, w })), 24);
+  tags.forEach((a, i) => { ok(a.y >= 0, 'on the picture'); tags.forEach((b, j) => ok(i >= j || a.x + a.w <= b.x || b.x + b.w <= a.x || Math.abs(a.y - b.y) >= 24, `${i} and ${j} apart`)); });
+  eq(tags[4].y, 176, 'alone: just above the outline');
+  let s = 11; const r = k => (s = s * 16807 % 2147483647) % k;   // many crowds with odd sizes: it always finishes
+  for (let k = 0; k < 5000; k++) app('placeTags')(Array.from({ length: 2 + k % 9 }, () => ({ x: r(400), y: r(300), w: 60 + r(900) / 10 })), 49.92);
+  app('addDancer("A"); addDancer("B"); addDancer("C"); dancers.forEach(d => d.color = "#ffffff"); dancers[2].color = "#ff0000"');
+  const c = app('dancers.map(tagColor)'); eq(new Set(c).size, 3, c.join()); eq(c[2], '#ff0000', 'a color of their own is kept');
+});
+test('Import from video: mark someone as not in the dance, and a dancer as off stage from a moment', async () => {
+  await foundOne();
+  app('addDancer("Bea"); showCast();');
+  const t = app('videoSync.nameAt'), person = app('videoSync.found').find(f => Math.abs(f.t - t) < 1e-6).people[0];
+  clickName(person.box[0] + person.box[2] / 2, person.box[1] + person.box[3] / 2);
+  ok([...$('videoNameSel').options].some(o => o.textContent === 'Not in the dance'), 'offered');
+  set('videoNameSel', 'x');
+  ok(app('nameLabels()[0].ignored'), 'marked'); eq(app('nameLabels()[0].name'), 'Not in the dance');
+  // name them Bea instead, then mark Bea off stage at a later moment
+  clickName(person.box[0] + person.box[2] / 2, person.box[1] + person.box[3] / 2); set('videoNameSel', String(app('dancers[0].id')));
+  ok(!app('nameLabels()[0].ignored'), 'naming replaces it'); eq(app('nameLabels()[0].name'), 'Bea');
+  set('videoNameTime', String(app('videoSync.found[20].t'))); await waitFor(() => Math.abs(app('videoSync.nameAt') - app('videoSync.found[20].t')) < 1e-6, 3000);
+  ok([...$('videoOffSel').options].some(o => o.textContent === 'Bea'), 'Bea can be marked off stage');
+  set('videoOffSel', String(app('dancers[0].id')));
+  ok(!app('nameLabels()').some(l => l.name === 'Bea'), 'not labeled while off stage');
+  ok($('videoNameMsg').textContent.includes('Off stage here: Bea'), $('videoNameMsg').textContent);
+  ok(app('videoSync.follow.at[dancers[0].id][30].off'), 'off from then on');
+});
+
+// ---------- film storyboard ----------
+async function filmSetup() {   // 120 beats a minute from 0 seconds, so a count is half a second and an 8-count is 4 seconds
+  await freshApp(); set('bpm', 120); set('offset', 0); click('addOne'); click('addFormation'); click('tabFilmBtn');
+}
+const shotCards = () => [...D.querySelectorAll('#shotList li')];
+const shotField = (i, cls) => shotCards()[i].querySelector('.' + cls);
+test('film: the Film tab adds shot cards on the counts, one after another, 8 counts each to start', async () => {
+  await filmSetup(); ok(!$('tabFilm').hidden, 'the tab opens');
+  ok(D.querySelector('#noShots') && !$('noShots').hidden, 'says there are no shots yet');
+  app('seek(4.3)'); click('addShot');
+  eq(app('shots.length'), 1); eq(app('shots[0].time'), 4.5, 'on the nearest count'); eq(app('shots[0].len'), 4, '8 counts');
+  eq(shotCards().length, 1); ok(shotCards()[0].textContent.includes('Shot 1'), 'numbered');
+  ok(shotField(0, 'stime').textContent.includes('8-count 2, count 2'), shotField(0, 'stime').textContent);
+  click('addShot'); eq(app('shots[1].time'), 8.5, 'the next shot starts when the one before ends');
+  set(shotField(0, 'slen'), 4); eq(app('shots[0].len'), 2, 'lasts 4 counts'); eq(app('shots[1].time'), 6.5, 'the next one moves up');
+  app('seek(5)'); click('addShot'); eq(app('shots.length'), 3); eq(app('shots[1].time'), 6.5, 'added after the shot the playhead is in');
+  eq(app('shots.map(s => s.time).join()'), '4.5,6.5,10.5');
+  ok(shotCards()[1].textContent.includes('Shot 2') && shotCards()[2].textContent.includes('Shot 3'), 'numbered in order');
+  click(shotField(1, 'x')); eq(app('shots.length'), 2, 'removed'); eq(app('shots[1].time'), 6.5, 'the rest close up');
+});
+test('film: each shot has a section, what we see, shot size, angle, camera move, notes and a can-drop box', async () => {
+  await filmSetup(); click('addShot');
+  eq([...shotField(0, 'ssize').options].map(o => o.textContent).join(', '), 'Extreme wide, Wide, Medium wide, Mid, Medium close-up, Close-up, Big close-up');
+  eq(shotField(0, 'ssize').value, 'wide', 'wide to start with');
+  eq([...shotField(0, 'sangle').options].map(o => o.textContent).join(', '), "Front, Back, Side, Diagonal, Low angle, High angle, Bird's eye (from above), Worm's eye (from the floor)");
+  eq([...shotField(0, 'smove').options].map(o => o.textContent).join(', '), 'Still, Pan, Tilt, Zoom in, Zoom out, Handheld, Track alongside, Dolly in, Dolly out, Circle around, Crane up, Crane down');
+  set(shotField(0, 'sname'), "Ava's leap"); set(shotField(0, 'ssection'), "Anna's solo"); set(shotField(0, 'ssize'), 'cu');
+  set(shotField(0, 'sangle'), 'low'); set(shotField(0, 'smove'), 'circle'); set(shotField(0, 'snotes'), 'Keep her face in frame'); set(shotField(0, 'sdrop'), true);
+  const s = app('shots[0]');
+  eq(s.name, "Ava's leap"); eq(s.section, "Anna's solo"); eq(s.size, 'cu'); eq(s.angle, 'low'); eq(s.move, 'circle'); eq(s.notes, 'Keep her face in frame'); eq(s.drop, true);
+  click('addShot'); ok([...D.querySelectorAll('#shotSections option')].some(o => o.value === "Anna's solo"), 'section names are offered again');
+  eq(app('shots[1].section'), "Anna's solo", 'a new shot is in the same section as the one before');
+});
+test('film: shots show on the timeline; clicking one opens the Film tab at its start', async () => {
+  await filmSetup(); const h0 = $('timeline').getBoundingClientRect().height;
+  eq(D.querySelectorAll('#timeline .sblock').length, 0, 'no shot row without shots');
+  click('addShot'); app('seek(10)'); click('addShot');
+  eq(D.querySelectorAll('#timeline .sblock').length, 2, 'a box for each shot');
+  ok($('timeline').getBoundingClientRect().height > h0, 'the timeline grows a row');
+  click('tabStageBtn'); app('seek(0)');
+  const b = D.querySelectorAll('#timeline .sblock')[1], r = b.getBoundingClientRect();
+  b.dispatchEvent(new W.PointerEvent('pointerdown', { bubbles:true, clientX:r.left + 4, clientY:r.top + 4, pointerId:1 }));
+  $('timeline').dispatchEvent(new W.PointerEvent('pointerup', { bubbles:true, clientX:r.left + 4, clientY:r.top + 4, pointerId:1 }));
+  ok(!$('tabFilm').hidden, 'the Film tab opens'); eq(app('position()'), app('shots[1].time'), 'at the start of that shot');
+  ok(shotCards()[1].classList.contains('sel'), 'its card is marked');
+});
+test('film: a shot takes its picture from the 3D view, and Go goes back to that view', async () => {
+  await filmSetup(); click('addShot');
+  click(shotField(0, 'spic')); ok(app('view3d'), '3D turns on');
+  const s = app('shots[0]'); ok(/^data:image\/jpeg;base64,/.test(s.pic), 'a picture'); ok(s.pic.length < 80000, `small (${s.pic.length})`);
+  ok(shotCards()[0].querySelector('img.sthumb').src.startsWith('data:image/jpeg'), 'shown on the card');
+  ok(s.view && s.view.dist > 0 && s.view.target.length === 3, 'remembers where the camera was');
+  app('S3D.yaw = 1.2; S3D.dist = 20; renderNow(); seek(20)');
+  click(shotField(0, 'sgo')); near(app('S3D.yaw'), s.view.yaw, 1e-6, 'back to the view'); near(app('S3D.dist'), s.view.dist, 1e-6); eq(app('position()'), s.time, 'at the start of the shot');
+});
+test('film: shots are kept after reopening and in dance files; undo takes one back; a new dance has none', async () => {
+  await filmSetup(); click('addShot'); set(shotField(0, 'sname'), 'Opening'); click(shotField(0, 'spic'));
+  await new Promise(r => setTimeout(r, 1200)); await loadApp();
+  eq(app('shots.length'), 1, 'kept'); eq(app('shots[0].name'), 'Opening'); ok(app('shots[0].pic').startsWith('data:image/jpeg'), 'with its picture');
+  const saved = catchSaves(); click('saveDanceBtn'); await waitFor(() => saved.length); const text = await saved[0].blob.text();
+  click('newDanceBtn'); eq(app('shots.length'), 0, 'a new dance starts with no shots');
+  await openFile(text); await waitFor(() => app('shots.length') === 1); eq(app('shots[0].name'), 'Opening'); ok(app('shots[0].pic').startsWith('data:image'), 'picture in the file');
+  click('tabFilmBtn'); app('seek(20)'); click('addShot'); eq(app('shots.length'), 2);
+  app('undo()'); eq(app('shots.length'), 1, 'undo takes it back'); ok(app('shots[0].pic').startsWith('data:image'), 'the picture stays');
+});
+test('film: dances saved before the Film tab still open, with no shots', async () => {
+  await freshApp(); const old = { app:'stage-planner', version:1, settings:{ danceName:'Old one' }, shape:'rect', dancers:[{ id:1, name:'A', color:'#e63946', x:0, y:0 }], nextId:2, props:[], formations:[], cues:[] };
+  await openFile(JSON.stringify(old)); await waitFor(() => app('dancers.length') === 1);
+  eq(app('shots.length'), 0); click('tabFilmBtn'); ok(!$('noShots').hidden);
+});
+
+// ---------- run ----------
+(async () => {
+  const lines = []; let failed = 0;
+  for (const t of tests) {
+    window.running = t.name;   // which one, if it gets stuck
+    try { await t.fn(); lines.push(`PASS ${t.name}`); }
+    catch (e) { failed++; lines.push(`FAIL ${t.name}: ${e.message}`); }
+  }
+  lines.push(`RESULT ${tests.length - failed} passed, ${failed} failed`);
+  document.getElementById('out').textContent = lines.join('\n');
+  document.title = failed ? 'FAILED' : 'PASSED';
+})();
+</script>
+</body>
+</html>
