@@ -2680,6 +2680,55 @@ test('film: looking through a shot camera, the 3D view has no name tags; other t
   eq(tags(), 0, 'no tags in the shot'); click('tabStageBtn'); eq(tags(), 3, 'tags back outside the Film tab');
 });
 
+// the 3D camera at a moment: where it is, which way it looks (a unit vector), and its height of view
+const cam3D = t => { app(`seek(${t})`); return S3(`(() => { const d = new THREE.Vector3(); S3D.camera.getWorldDirection(d); return { p: S3D.camera.position.toArray(), d: d.toArray(), fov: S3D.camera.fov }; })()`); };
+const dist3 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+const angleOf = (a, b) => Math.acos(Math.max(-1, Math.min(1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2]))) * 180 / Math.PI;
+async function moveSetup(move) {   // one 8-count shot from 0 to 4 seconds, framed wide on everyone from the front, then the move
+  await frameSetup(); click(shotField(0, 'sframe')); set(shotField(0, 'smove'), move);
+}
+test('film: a pan turns the camera where it stands; a tilt tips it up', async () => {
+  await moveSetup('pan'); eq(shotField(0, 'sby').value, '30', 'pans 30 degrees to start with'); ok(shotField(0, 'sbyunit').textContent.includes('degrees'));
+  const a = cam3D(0), m = cam3D(2), b = cam3D(4 - 0.001);
+  near(dist3(a.p, b.p), 0, 0.01, 'the camera stays put'); near(angleOf(a.d, b.d), 30, 0.5, 'turned 30 degrees by the end');
+  ok(angleOf(a.d, m.d) > 5 && angleOf(a.d, m.d) < 25, 'partway at the middle');
+  set(shotField(0, 'smove'), 'tilt'); const t0 = cam3D(0), t1 = cam3D(4 - 0.001);
+  near(dist3(t0.p, t1.p), 0, 0.01); ok(t1.d[1] > t0.d[1] + 0.1, 'looks higher by the end');
+});
+test('film: dolly, track, circle and crane move the camera; zoom changes the lens', async () => {
+  await moveSetup('dollyIn'); const tgt = () => app('shots[0].view.target');
+  let a = cam3D(0), b = cam3D(4 - 0.001); near(dist3(a.p, tgt()) - dist3(b.p, tgt()), 6, 0.1, 'dolly in: 6 ft closer');
+  set(shotField(0, 'smove'), 'dollyOut'); a = cam3D(0); b = cam3D(4 - 0.001); near(dist3(b.p, tgt()) - dist3(a.p, tgt()), 6, 0.1, 'dolly out: 6 ft back');
+  set(shotField(0, 'smove'), 'track'); set(shotField(0, 'sby'), 8); a = cam3D(0); b = cam3D(4 - 0.001);
+  near(b.p[0] - a.p[0], 8, 0.1, 'track: 8 ft along, facing the stage'); near(angleOf(a.d, b.d), 0, 0.5, 'still facing the same way');
+  set(shotField(0, 'smove'), 'circle'); eq(shotField(0, 'sby').value, '90'); a = cam3D(0); b = cam3D(4 - 0.001);
+  near(dist3(a.p, tgt()), dist3(b.p, tgt()), 0.05, 'circle: the same distance'); const flat = v => [v[0] - tgt()[0], 0, v[2] - tgt()[2]], n = v => { const l = Math.hypot(...v); return v.map(x => x / l); };
+  near(angleOf(n(flat(a.p)), n(flat(b.p))), 90, 1, 'a quarter of the way round');
+  set(shotField(0, 'smove'), 'craneUp'); a = cam3D(0); b = cam3D(4 - 0.001); near(b.p[1] - a.p[1], 6, 0.1, 'crane up: 6 ft higher');
+  set(shotField(0, 'smove'), 'zoomIn'); ok(shotField(0, 'sbyunit').textContent.includes('mm'), 'zoom is to a lens'); eq(shotField(0, 'sby').value, '70', 'twice the lens');
+  a = cam3D(0); b = cam3D(4 - 0.001); near(a.fov, 2 * Math.atan(12 / 35) * 180 / Math.PI, 0.01); near(b.fov, 2 * Math.atan(12 / 70) * 180 / Math.PI, 0.2, 'ends on 70 mm'); near(dist3(a.p, b.p), 0, 0.01);
+  set(shotField(0, 'smove'), 'handheld'); a = cam3D(1); b = cam3D(2); ok(dist3(a.p, b.p) > 0.001 && dist3(a.p, b.p) < 0.5, 'handheld drifts a little'); ok(shotField(0, 'sby').closest('label').hidden, 'nothing to set');
+});
+test('film: Play cuts from shot to shot on the counts, each moving its own way', async () => {
+  await moveSetup('dollyIn'); click('addShot'); set(shotField(1, 'ssize'), 'cu'); set(shotField(1, 'swho'), String(app('dancers[0].id'))); click(shotField(1, 'sframe'));
+  const end1 = cam3D(4 - 0.001), start2 = cam3D(4), want = app('shotCamera(shots[1]).pos');
+  near(dist3(start2.p, want), 0, 0.01, "the second shot starts on its own camera"); ok(dist3(end1.p, start2.p) > 3, 'a cut, not a slide');
+  app('seek(0)'); app('togglePlay()'); await new Promise(r => setTimeout(r, 1200)); app('togglePlay()');
+  const p = app('position()'), now = S3('S3D.camera.position.toArray()'), first = app('shotCamera(shots[0]).pos');
+  ok(p > 0.5 && dist3(now, first) > 0.1, `the camera moves while it plays (${p.toFixed(2)} s)`);
+});
+test('film: the plan shows where a moving camera goes; editing a moving shot works from its start', async () => {
+  await moveSetup('circle'); click('view3dBtn'); click('view3dBtn');
+  ok(D.querySelector('#stage .shotpath') && D.querySelector('#stage .shotcamend'), 'its path and where it ends');
+  set(shotField(0, 'smove'), 'still'); ok(!D.querySelector('#stage .shotpath'), 'no path for a still camera');
+  set(shotField(0, 'smove'), 'dollyIn'); app('seek(2)');
+  const before = app('JSON.stringify(shots[0].view)'), r = $('stage3d').getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
+  const ev = (t, cx, cy) => new W.PointerEvent(t, { bubbles:true, cancelable:true, clientX:cx, clientY:cy, pointerId:1, isPrimary:true });
+  $('stage3d').dispatchEvent(ev('pointerdown', x, y)); eq(app('position()'), 0, 'goes to the start of the shot to edit it');
+  $('stage3d').dispatchEvent(ev('pointermove', x + 120, y)); $('stage3d').dispatchEvent(ev('pointerup', x + 120, y));
+  ok(app('JSON.stringify(shots[0].view)') !== before, 'the start camera moved'); eq(app('shots[0].move'), 'dollyIn', 'still a dolly');
+});
+
 // ---------- run ----------
 (async () => {
   const lines = []; let failed = 0;

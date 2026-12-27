@@ -398,6 +398,7 @@
     <p class="hint">Plan a dance film shot by shot, in the order they will be edited. Each shot starts on a count and lasts a number of counts; the next shot starts where it ends. Give each part of the dance a section name, such as "Anna's solo".</p>
     <p class="hint">Shot sizes go from extreme wide (the whole space) to big close-up (a detail of the face or body).</p>
     <p class="hint">Each shot has its own camera. On the stage plan, the blue camera shows where it is and the shaded cone what it sees: drag the camera anywhere, even among the dancers, and drag the white dot to turn it. In the 3D view, you see through the camera of the shot the playhead is in; drag the 3D view to move that camera around, and scroll to move it closer. A longer lens sees less; a low camera height makes a low angle. Click a shot's picture button to take its picture.</p>
+    <p class="hint">Camera moves: pick one under Camera, and set how far it goes under "Move by". A pan or tilt turns the camera where it stands; a dolly moves it in or back; track travels alongside; circle goes around who it looks at; crane rises or comes down; a zoom changes the lens. On the plan, a dashed line shows where the camera goes and an outline where it ends. Press Play to watch the shots one after another with the music. To change a moving shot, drag the 3D view: it goes to the shot's start first.</p>
     <p class="hint">On the timeline, the blue row shows the shots. Tick "Can drop" on the shots to leave out if filming runs short of time.</p>
   </div>
 
@@ -3936,6 +3937,65 @@ function goToShot(s) {
     Object.assign(S3D, { yaw: s.view.yaw, pitch: s.view.pitch, dist: s.view.dist }); S3D.target.fromArray(s.view.target); S3D.moved = true; S3D.filmId = null; renderNow();
   }
 }
+// camera moves: how far each goes by the end of the shot, to start with, and in what
+const MOVE_BY = {
+  pan: { by: 30, unit: 'degrees, to the right', min: -180, max: 180, title: 'How far the camera turns; less than 0 turns left' },
+  tilt: { by: 15, unit: 'degrees, up', min: -80, max: 80, title: 'How far the camera tips; less than 0 tips down' },
+  zoomIn: { unit: 'mm, the lens at the end', min: 18, max: 300, title: 'The lens the zoom ends on' },
+  zoomOut: { unit: 'mm, the lens at the end', min: 10, max: 300, title: 'The lens the zoom ends on' },
+  dollyIn: { by: 6, unit: 'ft closer', min: 0, max: 200, title: 'How far the camera moves in' },
+  dollyOut: { by: 6, unit: 'ft back', min: 0, max: 200, title: 'How far the camera moves back' },
+  track: { by: 8, unit: 'ft, to the right', min: -200, max: 200, title: 'How far the camera travels alongside; less than 0 goes left' },
+  circle: { by: 90, unit: 'degrees around', min: -720, max: 720, title: 'How far the camera goes around; less than 0 goes the other way' },
+  craneUp: { by: 6, unit: 'ft up', min: 0, max: 100, title: 'How far the camera rises' },
+  craneDown: { by: 4, unit: 'ft down', min: 0, max: 100, title: 'How far the camera comes down' },
+};
+const moveBy = s => s.moveBy !== undefined ? s.moveBy : s.move === 'zoomIn' ? Math.min(300, (s.lens || 35) * 2) : s.move === 'zoomOut' ? Math.max(10, Math.round((s.lens || 35) / 2)) : MOVE_BY[s.move] ? MOVE_BY[s.move].by : 0;
+// a view from where the camera is and where it looks
+function viewFrom(pos, target) {
+  const dx = pos[0] - target[0], dy = pos[1] - target[1], dz = pos[2] - target[2], flat = Math.hypot(dx, dz);
+  return { yaw: Math.atan2(dx, dz), pitch: Math.atan2(dy, Math.max(flat, 1e-6)), dist: Math.hypot(flat, dy), target: target.slice() };
+}
+// where a shot's camera ends, and its lens there
+function shotEndView(s) {
+  const v = s.view || homeView(), by = moveBy(s), c = shotCamera(s), p = c.pos, t = c.target;
+  const right = [Math.cos(v.yaw), 0, -Math.sin(v.yaw)];   // the camera's right, along the floor
+  const look = [t[0] - p[0], t[1] - p[1], t[2] - p[2]], L = Math.hypot(...look);
+  if (s.move === 'pan' || s.move === 'tilt') {   // the camera stays put and turns
+    let yaw = Math.atan2(look[0], look[2]), pitch = Math.asin(look[1] / L);
+    if (s.move === 'pan') yaw -= by * Math.PI / 180; else pitch = Math.max(-1.5, Math.min(1.5, pitch + by * Math.PI / 180));
+    const nt = [p[0] + L * Math.cos(pitch) * Math.sin(yaw), p[1] + L * Math.sin(pitch), p[2] + L * Math.cos(pitch) * Math.cos(yaw)];
+    return { view: viewFrom(p, nt), lens: s.lens || 35, look: true };
+  }
+  if (s.move === 'dollyIn' || s.move === 'dollyOut') return { view: { ...v, dist: Math.max(0.5, v.dist + (s.move === 'dollyIn' ? -by : by)) }, lens: s.lens || 35 };
+  if (s.move === 'track') { const d = right.map(k => k * by); return { view: { ...v, target: t.map((k, i) => k + d[i]) }, lens: s.lens || 35 }; }
+  if (s.move === 'circle') return { view: { ...v, yaw: v.yaw + by * Math.PI / 180 }, lens: s.lens || 35 };
+  if (s.move === 'craneUp' || s.move === 'craneDown') return { view: viewFrom([p[0], Math.max(0.3, p[1] + (s.move === 'craneUp' ? by : -by)), p[2]], t), lens: s.lens || 35 };
+  if (s.move === 'zoomIn' || s.move === 'zoomOut') return { view: v, lens: by };
+  return { view: v, lens: s.lens || 35 };
+}
+const ease = k => k * k * (3 - 2 * k);   // camera moves start and end gently
+// the camera of a shot k of the way through it (0 to 1), at time t for a handheld drift
+function shotCameraAt(s, k, t) {
+  const v = s.view || homeView(), lens = s.lens || 35;
+  if (s.move === 'handheld') {   // a gentle drift, the same each time it plays
+    const w = (a, b, c) => a * Math.sin(t * 1.7 + c) + b * Math.sin(t * 3.1 + c * 2);
+    return { view: { ...v, yaw: v.yaw + w(0.012, 0.006, 0), pitch: v.pitch + w(0.008, 0.004, 1), target: [v.target[0] + w(0.08, 0.04, 2), v.target[1] + w(0.06, 0.03, 3), v.target[2]] }, lens };
+  }
+  if (!MOVE_BY[s.move] || k <= 0) return { view: v, lens };
+  const e = shotEndView(s), q = ease(Math.min(1, k)), mix = (a, b) => a + (b - a) * q;
+  const fov = mix(lensFov(lens), lensFov(e.lens)), lensNow = 12 / Math.tan(fov * Math.PI / 360);
+  if (e.look) {   // turning on the spot: the camera stays, where it looks swings round
+    const c = shotCamera(s), p = c.pos, a = c.target, b = shotCamera({ view: e.view }).target;
+    const ang = u => [Math.atan2(u[0] - p[0], u[2] - p[2]), Math.atan2(u[1] - p[1], Math.hypot(u[0] - p[0], u[2] - p[2]))], A = ang(a), B = ang(b), L = Math.hypot(a[0] - p[0], a[1] - p[1], a[2] - p[2]);
+    let dy = B[0] - A[0]; while (dy > Math.PI) dy -= 2 * Math.PI; while (dy < -Math.PI) dy += 2 * Math.PI;
+    const yaw = A[0] + dy * q, pitch = mix(A[1], B[1]);
+    return { view: viewFrom(p, [p[0] + L * Math.cos(pitch) * Math.sin(yaw), p[1] + L * Math.sin(pitch), p[2] + L * Math.cos(pitch) * Math.cos(yaw)]), lens: lensNow };
+  }
+  const f = e.view;
+  return { view: { yaw: mix(v.yaw, f.yaw), pitch: mix(v.pitch, f.pitch), dist: mix(v.dist, f.dist), target: v.target.map((x, i) => mix(x, f.target[i])) }, lens: lensNow };
+}
+const shotProgress = s => Math.min(1, Math.max(0, (position() - s.time) / (s.len || 1)));
 // lenses, by focal length on a full-frame camera; the 3D view's height of view matches
 const LENSES = [[18, '18 mm (very wide)'], [24, '24 mm (wide)'], [35, '35 mm (normal)'], [50, '50 mm'], [85, '85 mm (long)'], [135, '135 mm (very long)']];
 const lensFov = mm => 2 * Math.atan(12 / (+mm || 35)) * 180 / Math.PI;
@@ -4008,6 +4068,17 @@ function drawCamLayer() {
   cam.appendChild(el('rect', { class:'shotcam', x:-1.3, y:-0.75, width:1.8, height:1.5, rx:0.25, fill:'#2f5f8f', stroke:'#ffffff', 'stroke-width':0.12, 'data-drag':`shotcam:${s.id}`, cursor:'grab' }));
   cam.appendChild(el('path', { d:'M 0.5 -0.45 L 1.3 -0.8 L 1.3 0.8 L 0.5 0.45 Z', fill:'#2f5f8f', 'pointer-events':'none' }));
   g.appendChild(cam);
+  if (MOVE_BY[s.move]) {   // where a moving camera goes, and where it ends
+    const at = k => { const c2 = shotCameraAt(s, k, 0); return shotCamera({ view: c2.view }); };
+    const pts = Array.from({ length: 25 }, (_, i) => at(i / 24).pos), e = at(1);
+    if (pts.some(p => Math.hypot(p[0] - c.pos[0], p[2] - c.pos[2]) > 0.3))
+      g.appendChild(el('polyline', { class:'shotpath', points: pts.map(p => `${center.x + p[0]},${center.y + p[2]}`).join(' '), fill:'none', stroke:'#2f5f8f', 'stroke-width':0.16, 'stroke-dasharray':'0.4 0.3', 'pointer-events':'none' }));
+    const ex = center.x + e.pos[0], ey = center.y + e.pos[2], ed = Math.atan2(center.y + e.target[2] - ey, center.x + e.target[0] - ex) * 180 / Math.PI;
+    const ghost = el('g', { class:'shotcamend', transform:`translate(${ex} ${ey}) rotate(${ed})`, 'pointer-events':'none' });
+    ghost.appendChild(el('rect', { x:-1.3, y:-0.75, width:1.8, height:1.5, rx:0.25, fill:'#ffffff', stroke:'#2f5f8f', 'stroke-width':0.14, 'stroke-dasharray':'0.3 0.2' }));
+    ghost.appendChild(el('path', { d:'M 0.5 -0.45 L 1.3 -0.8 L 1.3 0.8 L 0.5 0.45 Z', fill:'none', stroke:'#2f5f8f', 'stroke-width':0.12 }));
+    g.appendChild(ghost);
+  }
   g.appendChild(el('text', { x, y:y + 1.9, 'font-size':0.9, 'text-anchor':'middle', fill:'#2f5f8f', 'font-weight':600, 'pointer-events':'none', 'font-family':'-apple-system, system-ui, sans-serif' }, `Shot ${shots.indexOf(s) + 1}`));
 }
 function showShots() {
@@ -4025,7 +4096,7 @@ function showShots() {
         <span>Camera</span><select class="smove">${optionsOf(MOVES)}</select>
         <span>Lens</span><select class="slens">${optionsOf(LENSES)}</select>
         <span>Frame</span><span class="sframerow"><select class="swho" title="Who this shot is of">${optionsOf([['all', 'Everyone'], ...dancers.map(d => [String(d.id), d.name])])}</select><button class="sframe" type="button" title="Place the camera to show them at this shot size, from this angle">Frame them</button></span></div>
-      <div class="srow"><label>Lasts <input class="slen" type="number" min="1" step="1"> counts</label><label>Camera height <input class="sheight" type="number" min="0.5" max="40" step="0.5"> ft</label><label><input class="sdrop" type="checkbox"> Can drop if short on time</label></div>
+      <div class="srow"><label class="sbyl">Move by <input class="sby" type="number" step="1"> <span class="sbyunit"></span></label><label>Lasts <input class="slen" type="number" min="1" step="1"> counts</label><label>Camera height <input class="sheight" type="number" min="0.5" max="40" step="0.5"> ft</label><label><input class="sdrop" type="checkbox"> Can drop if short on time</label></div>
       <textarea class="snotes" rows="2" placeholder="Notes"></textarea>
       <div class="spicrow">${s.pic ? '<img class="sthumb" alt="">' : ''}<button class="spic" type="button" title="Take this shot's picture from the 3D view">${s.pic ? 'Take the picture again' : 'Take the picture from the 3D view'}</button></div>`;
     const f = k => li.querySelector('.' + k);
@@ -4033,7 +4104,15 @@ function showShots() {
     if (s.pic) f('sthumb').src = s.pic;
     const text = (k, key) => { f(k).value = s[key] || ''; f(k).addEventListener('input', () => { s[key] = f(k).value; if (key === 'name') drawTimeline(); }); f(k).addEventListener('change', () => { if (key === 'section') showShots(); autosave(); }); };
     text('sname', 'name'); text('ssection', 'section'); text('snotes', 'notes');
-    [['ssize', 'size'], ['sangle', 'angle'], ['smove', 'move']].forEach(([k, key]) => { f(k).value = s[key]; f(k).addEventListener('change', () => { s[key] = f(k).value; autosave(); }); });
+    [['ssize', 'size'], ['sangle', 'angle']].forEach(([k, key]) => { f(k).value = s[key]; f(k).addEventListener('change', () => { s[key] = f(k).value; autosave(); }); });
+    const showBy = () => {
+      const m = MOVE_BY[s.move]; f('sbyl').hidden = !m;
+      if (m) { f('sby').value = moveBy(s); f('sbyunit').textContent = m.unit; f('sby').min = m.min; f('sby').max = m.max; f('sby').title = m.title; }
+    };
+    f('smove').value = s.move;
+    f('smove').addEventListener('change', () => { s.move = f('smove').value; delete s.moveBy; showBy(); drawCamLayer(); render3D(); autosave(); });
+    f('sby').addEventListener('change', () => { const m = MOVE_BY[s.move]; if (!m) return; s.moveBy = Math.min(m.max, Math.max(m.min, +f('sby').value || moveBy(s))); showBy(); drawCamLayer(); render3D(); autosave(); });
+    showBy();
     f('sdrop').checked = !!s.drop; f('sdrop').addEventListener('change', () => { s.drop = f('sdrop').checked; autosave(); });
     f('swho').value = s.who && dancers.some(d => d.id === s.who) ? String(s.who) : 'all';
     f('swho').addEventListener('change', () => { s.who = f('swho').value === 'all' ? 'all' : +f('swho').value; autosave(); });
@@ -4415,7 +4494,11 @@ function homeCamera() {
 function placeCamera() {
   // in the Film tab the 3D view is the shot's camera, and turning the view moves that camera
   const fs = filmShot();
-  if (fs) {
+  let fovNow = null;
+  if (fs && (fs.move === 'handheld' || MOVE_BY[fs.move]) && shotProgress(fs) > 1e-6) {   // partway through a camera move: show it, and leave the shot as it is
+    const c = shotCameraAt(fs, shotProgress(fs), position());
+    Object.assign(S3D, { yaw: c.view.yaw, pitch: c.view.pitch, dist: c.view.dist }); S3D.target.fromArray(c.view.target); S3D.filmId = null; fovNow = lensFov(c.lens);
+  } else if (fs) {
     if (S3D.filmId !== fs.id || !fs.view) {
       if (fs.view) { Object.assign(S3D, { yaw: fs.view.yaw, pitch: fs.view.pitch, dist: fs.view.dist }); S3D.target.fromArray(fs.view.target); }
       S3D.filmId = fs.id;
@@ -4423,7 +4506,7 @@ function placeCamera() {
     fs.view = { yaw: S3D.yaw, pitch: S3D.pitch, dist: S3D.dist, target: S3D.target.toArray() };
   } else S3D.filmId = null;
   S3D.figures.forEach(f => f.children.forEach(c => { if (c.isSprite) c.visible = !fs; }));   // film footage has no name tags
-  const fov = fs ? lensFov(fs.lens) : 35;
+  const fov = fovNow !== null ? fovNow : fs ? lensFov(fs.lens) : 35;
   if (S3D.camera.fov !== fov) { S3D.camera.fov = fov; S3D.camera.updateProjectionMatrix(); }
   const { yaw, pitch, dist, target, camera } = S3D;
   camera.position.set(target.x + dist * Math.sin(yaw) * Math.cos(pitch), target.y + dist * Math.sin(pitch), target.z + dist * Math.cos(yaw) * Math.cos(pitch));
@@ -4465,6 +4548,8 @@ function hook3DPointer(canvas) {
   let drag = null;
   canvas.addEventListener('pointerdown', e => {
     if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
+    const fs = filmShot();   // a moving shot is set up from its start
+    if (fs && (MOVE_BY[fs.move] || fs.move === 'handheld') && position() > fs.time + 1e-6) { if (playing) togglePlay(); seek(fs.time); renderNow(); }
     drag = { x: e.clientX, y: e.clientY, yaw: S3D.yaw, pitch: S3D.pitch };
     try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
     canvas.style.cursor = 'grabbing'; e.preventDefault();
