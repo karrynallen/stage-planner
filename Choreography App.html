@@ -1461,8 +1461,11 @@ function syncTracks(force) {
   const t = position();
   tracks.forEach(tr => {
     const local = t - tr.start, inside = local >= 0 && local < tr.duration;
-    tr.el.defaultPlaybackRate = tr.el.playbackRate = speedNow();
-    tr.el.volume = tr.muted ? 0 : tr.volume;
+    // set only on a change: setting these every frame can freeze Safari's music player
+    const rate = speedNow(), vol = tr.muted ? 0 : tr.volume;
+    if (tr.el.playbackRate !== rate) tr.el.playbackRate = rate;
+    if (tr.el.defaultPlaybackRate !== rate) tr.el.defaultPlaybackRate = rate;
+    if (tr.el.volume !== vol) tr.el.volume = vol;
     if (playing && inside) {
       const now = performance.now(), off = Math.abs(tr.el.currentTime - local);
       // only jump the music when asked to, when it is just starting, or when it is clearly out of step (at most every 2 seconds)

@@ -401,6 +401,18 @@ test('music plays smoothly even when the computer is slow to keep up', async () 
   click('playBtn'); W.performance.now = real;
   ok(jumps === 0, `the music jumped ${jumps} times while playing, to ${at.join(', ')}`);
 });
+test('while music plays at one speed, the app leaves its speed and volume alone (Safari can freeze when they are set over and over)', async () => {
+  await freshApp(); await upload(4);
+  const el = app('tracks[0].el'), counts = { playbackRate: 0, defaultPlaybackRate: 0, volume: 0 };
+  Object.keys(counts).forEach(k => {
+    const d = Object.getOwnPropertyDescriptor(W.HTMLMediaElement.prototype, k);
+    Object.defineProperty(el, k, { configurable: true, get() { return d.get.call(this); }, set(v) { counts[k]++; d.set.call(this, v); } });
+  });
+  click('playBtn'); await waitFor(() => !el.paused); await pause(1000);
+  Object.entries(counts).forEach(([k, n]) => ok(n <= 2, `${k} was set ${n} times in a second`));
+  set('speed', 0.5); await pause(200); click('playBtn');
+  eq(el.playbackRate, 0.5, 'a new speed still reaches the music');
+});
 test('drag a track along the timeline to move where it starts', async () => {
   await freshApp(); await upload([4, 'A.wav'], [4, 'B.wav']);
   dragLane(1, 0.25);   // a quarter of 4 seconds
@@ -2804,11 +2816,18 @@ test('film: without shots, the rough cut cannot be saved, and says why', async (
 // ---------- run ----------
 (async () => {
   const lines = []; let failed = 0;
-  const only = new URLSearchParams(location.search).get('only');   // ?only=film: runs just the tests whose names start that way
-  for (const t of only ? tests.filter(t => t.name.startsWith(only)) : tests) {
+  const q = new URLSearchParams(location.search), only = q.get('only');   // ?only=film: runs just the tests whose names start that way
+  let list = only ? tests.filter(t => t.name.startsWith(only)) : tests;
+  // ?from=name starts at that test, ?after=name just after it: the Safari runner uses these to go on after its engine freezes
+  const at = list.findIndex(t => t.name === (q.get('from') || q.get('after')));
+  if (at >= 0) list = list.slice(q.get('from') ? at : at + 1);
+  const tell = m => { try { webkit.messageHandlers.log.postMessage(m); } catch (e) {} };   // to the Safari runner, which watches from outside the page
+  for (const t of list) {
     window.running = t.name;   // which one, if it gets stuck
+    tell('TEST ' + t.name);
     try { await t.fn(); lines.push(`PASS ${t.name}`); }
     catch (e) { failed++; lines.push(`FAIL ${t.name}: ${e.message}`); }
+    tell('LINE ' + lines[lines.length - 1]);
   }
   lines.push(`RESULT ${lines.length - failed} passed, ${failed} failed`);
   document.getElementById('out').textContent = lines.join('\n');
