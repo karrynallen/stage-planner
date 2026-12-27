@@ -2916,6 +2916,62 @@ test('film: dances saved before locations still open, with none', async () => {
   eq(app('locations.length'), 0); eq(shotCards().length, 1); eq(shotField(0, 'sloc').value, '');
 });
 
+const dayCards = () => [...D.querySelectorAll('#dayList li')];
+const dayField = (i, k) => dayCards()[i].querySelector('.' + k);
+async function schedSetup() {   // Studio: shots 1 and 3 from one spot, shot 2 of Ava from another; Park: shot 4 (can drop)
+  await frameSetup();
+  for (let i = 1; i < 4; i++) { app('seek(shotsEnd())'); click('addShot'); }
+  click('addLoc'); click('addLoc'); set(locField(0, 'lname'), 'Studio'); set(locField(1, 'lname'), 'Park');
+  camAt(0, 0, 20); camAt(1, 12, 0); camAt(2, 1, 19); camAt(3, 0, 20);
+  [0, 0, 0, 1].forEach((l, i) => set(shotField(i, 'sloc'), String(app(`locations[${l}].id`))));
+  set(shotField(1, 'swho'), String(app('dancers[0].id'))); set(shotField(3, 'sdrop'), true);
+  set(shotField(0, 'ssection'), 'Opening'); set(shotField(2, 'ssection'), 'Finale');
+  W.print = () => {};
+}
+const blocks = page => [...page.querySelectorAll('.sblock')].map(b => b.querySelector('.bwhat').textContent);
+test('film: shoot days have a date, start and finish, and the locations filmed that day', async () => {
+  await schedSetup(); ok($('addDay'), 'a button to add a shoot day'); click('addDay');
+  set(dayField(0, 'ddate'), '2027-03-06'); set(dayField(0, 'dstart'), '09:00'); set(dayField(0, 'dend'), '15:00');
+  const ticks = [...dayField(0, 'dlocs').querySelectorAll('input')]; eq(ticks.length, 2, 'a tick for each location');
+  set(ticks[1], false);
+  eq(JSON.stringify(app('shootDays[0].locs')), JSON.stringify([app('locations[0].id')]));
+  await loadApp(); click('tabFilmBtn'); eq(app('shootDays[0].date'), '2027-03-06', 'kept after the page closes'); eq(app('shootDays[0].end'), '15:00');
+});
+test('film: the shoot schedule has a page a day, location by location, camera spot by spot, with clock times', async () => {
+  await schedSetup(); click('addDay'); click('addDay');
+  set(dayField(0, 'ddate'), '2027-03-06'); set(dayField(1, 'ddate'), '2027-03-07');
+  set(dayField(0, 'dlocs').querySelectorAll('input')[1], false); set(dayField(1, 'dlocs').querySelectorAll('input')[0], false);
+  ok($('printSchedule'), 'a print button'); click('printSchedule');
+  const pages = [...D.querySelectorAll('#printArea .daypage')]; eq(pages.length, 2, 'a page for each day');
+  const h = pages[0].querySelector('header').textContent;
+  ok(h.includes('Saturday, March 6, 2027') && h.includes('Studio') && h.includes('9:00 am'), h);
+  const b = blocks(pages[0]);
+  eq(b.slice(0, 3).join(' | '), 'Arrive and warm up | Set up lights and camera | Walk-through');
+  const est = b.findIndex(x => x.startsWith('Establishing shots')), a = b.findIndex(x => x.startsWith('Spot A')), sb = b.findIndex(x => x.startsWith('Spot B'));
+  ok(est > 2 && a > est && sb > a, `establishing shots first, then the spots: ${b.join(' | ')}`);
+  eq(b[b.length - 1], 'Pack up');
+  ok(!pages[0].textContent.includes('Park,'), 'the park is on the other day');
+  const spotA = pages[0].querySelectorAll('.sblock')[a];
+  ok(spotA.textContent.includes('Shot 1') && spotA.textContent.includes('Shot 3') && spotA.textContent.includes('Opening') && spotA.textContent.includes('takes'), spotA.textContent);
+  ok(pages[0].querySelectorAll('.sblock')[sb].querySelector('.bwho').textContent.includes('Ava'), 'who is needed: just Ava for her close-up');
+  ok(pages[0].querySelector('.sblock .btime').textContent.includes('9:00'), 'clock times');
+  ok(pages[1].textContent.includes('Can drop'), 'can-drop shots marked');
+  ok(pages[0].querySelector('table.fnotes') && pages[0].textContent.includes('two drives'), 'filming notes and the backup reminder');
+});
+test('film: the schedule warns when the day runs past the finish time, and adds breaks', async () => {
+  await schedSetup(); click('addDay'); set(dayField(0, 'dstart'), '09:00'); set(dayField(0, 'dend'), '09:30');
+  click('printSchedule'); const p = D.querySelector('#printArea .daypage');
+  ok(p.querySelector('.overrun') && p.querySelector('.overrun').textContent.includes('past the finish'), 'a warning');
+  app('for (let i = 0; i < 16; i++) { seek(shotsEnd()); addShot(); shots[shots.length - 1].view = { yaw: i, pitch: 0, dist: 1, target: [i * 4 - 30, 5, 25] }; }');
+  click('printSchedule'); ok(blocks(D.querySelector('#printArea .daypage')).some(x => x === 'Break' || x === 'Lunch'), 'a long day gets breaks');
+});
+test('film: with no shoot days set, the schedule is one day with everything', async () => {
+  await schedSetup(); click('printSchedule');
+  const pages = D.querySelectorAll('#printArea .daypage'); eq(pages.length, 1);
+  const b = blocks(pages[0]); ok(b.some(x => x.startsWith('Move to Park')), `moves between places: ${b.join(' | ')}`);
+  eq(b.filter(x => x.startsWith('Establishing shots')).length, 2, 'establishing shots at each place');
+});
+
 // ---------- run ----------
 (async () => {
   const lines = []; let failed = 0;

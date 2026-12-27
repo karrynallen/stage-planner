@@ -81,6 +81,24 @@
   .ppage .loccard { break-inside:avoid; font-size:12px; line-height:1.4; }
   .ppage .loccard img { width:100%; aspect-ratio:4 / 3; object-fit:cover; border:1px solid #c9cdd6; border-radius:4px; display:block; margin-bottom:4px; }
   .ppage .loccard h3 { font-size:14px; margin:2px 0; text-transform:none; letter-spacing:0; color:#1f2430; }
+  #dayList { list-style:none; padding:0; margin:6px 0; }
+  #dayList li { padding:8px; border:1px solid var(--line); border-radius:8px; margin-bottom:6px; font-size:12px; display:flex; flex-direction:column; gap:6px; }
+  #dayList .top { display:flex; gap:6px; align-items:center; }
+  #dayList .ddate { flex:1; }
+  #dayList .drow { display:flex; gap:12px; }
+  #dayList .dlocs { display:flex; flex-wrap:wrap; gap:4px 10px; color:#4b5160; }
+  .ppage .overrun { border:1px solid #b07d00; background:#fff8e1; color:#6b4e00; padding:5px 8px; border-radius:4px; font-size:12px; margin-bottom:6px; }
+  .ppage .sblock { display:grid; grid-template-columns:70px 1fr; gap:8px; padding:4px 0; border-bottom:1px solid #e3e5ea; font-size:12px; break-inside:avoid; }
+  .ppage .btime { font-weight:700; }
+  .ppage .bwhat { font-weight:600; }
+  .ppage .bmins, .ppage .bwho, .ppage .bdetail { color:#4b5160; }
+  .ppage .bmins { font-size:11px; }
+  .ppage .bshots { margin:3px 0 0; padding-left:0; list-style:none; }
+  .ppage .bshots li { margin:1px 0; }
+  .ppage .bshots .tick { vertical-align:-2px; margin-right:4px; }
+  .ppage .fnhead { font-size:13px; margin:12px 0 2px; text-transform:none; letter-spacing:0; color:#1f2430; }
+  .ppage table.fnotes td { height:18px; }
+  .ppage .backup { font-weight:600; font-size:12px; margin-top:8px; }
   #shootBox .shoothead { font-size:13px; margin:14px 0 2px; }
   #shootCount { font-weight:400; color:var(--muted, #6b7280); font-size:12px; margin-left:6px; }
   #shootList .spot { margin:6px 0 10px; }
@@ -434,6 +452,11 @@
     <p class="hint">Where the dance is filmed. A dance can be filmed in more than one place; choose each shot's place on its card.</p>
     <ul id="locList"></ul>
     <button class="btn light" id="addLoc">Add a location</button>
+    <h3 class="lochead">Shoot days</h3>
+    <p class="hint">When and where you film. The shoot schedule plans each day place by place and camera spot by camera spot, with times, breaks and who is needed.</p>
+    <ul id="dayList"></ul>
+    <button class="btn light" id="addDay">Add a shoot day</button>
+    <button class="btn light" id="printSchedule" title="Print or save a PDF of the shoot schedule, one page a day">Print the shoot schedule</button>
     <div id="shootBox" hidden>
       <h3 class="shoothead">Shooting order <span id="shootCount"></span></h3>
       <p class="hint">Shots whose cameras stand in the same place are together, so each camera spot is set up once. Tick each shot once it is filmed.</p>
@@ -1031,7 +1054,7 @@ let quiet = false;   // true while drawing pages to print, so nothing is saved o
 function autosave() {
   if (quiet) return;
   const s = { shape, dancers, nextId, exitAngles, backAngles, aisleAngles, nextPropId,
-    props: props.map(({ inputs, ...p }) => p), formations, nextFormationId, cues, nextCueId, sideLinks, heightLinks, frontTogether, haze, shots, nextShotId, locations, nextLocId, video: videoWork() };
+    props: props.map(({ inputs, ...p }) => p), formations, nextFormationId, cues, nextCueId, sideLinks, heightLinks, frontTogether, haze, shots, nextShotId, locations, nextLocId, shootDays, nextDayId, video: videoWork() };
   SETTINGS().forEach(id => { const inp = $(id); s[id] = inp.type === 'checkbox' ? inp.checked : inp.value; });
   const keep = () => { try { localStorage.setItem('current', JSON.stringify(s)); return true; } catch (e) { return false; } };
   // the browser keeps only so much: for a long video, leave out how people look, then the people found, but always save the dance
@@ -1048,7 +1071,7 @@ function restore() {
   props = s.props || []; nextPropId = s.nextPropId || props.length + 1;
   formations = migrateFormations(s.formations || []); nextFormationId = s.nextFormationId || formations.length + 1;
   exitAngles = s.exitAngles || []; backAngles = s.backAngles || []; aisleAngles = s.aisleAngles || [];
-  resetCues(s.cues); resetShots(s.shots, s.locations); frontTogether = s.frontTogether !== false; haze = !!s.haze; sideLinks = { SR: 'all', SL: 'all', ...(s.sideLinks || {}) }; heightLinks = { SR: 'all', SL: 'all', ...(s.heightLinks || {}) };
+  resetCues(s.cues); resetShots(s.shots, s.locations, s.shootDays); frontTogether = s.frontTogether !== false; haze = !!s.haze; sideLinks = { SR: 'all', SL: 'all', ...(s.sideLinks || {}) }; heightLinks = { SR: 'all', SL: 'all', ...(s.heightLinks || {}) };
   shape = s.shape || 'rect';
   videoSaved = s.video || null;
   if (!$('snap').value) $('snap').value = 'off';
@@ -2262,7 +2285,7 @@ async function danceData() {
     music.push({ name: t.name, start: t.start, volume: t.volume, muted: t.muted, audio: await toDataURL(blob) });
   }
   return { app: 'stage-planner', version: 1, savedAt: new Date().toISOString(), settings, shape,
-    dancers, nextId, props: props.map(({ inputs, ...p }) => p), nextPropId, formations, nextFormationId, cues, nextCueId, sideLinks, heightLinks, frontTogether, haze, shots, nextShotId, locations, nextLocId,
+    dancers, nextId, props: props.map(({ inputs, ...p }) => p), nextPropId, formations, nextFormationId, cues, nextCueId, sideLinks, heightLinks, frontTogether, haze, shots, nextShotId, locations, nextLocId, shootDays, nextDayId,
     exitAngles, backAngles, aisleAngles, tracks: music, video: videoWork() };
 }
 async function saveDance() {
@@ -2287,7 +2310,7 @@ async function applyDance(d) {
   props = d.props || []; nextPropId = d.nextPropId || props.length + 1;
   formations = migrateFormations(d.formations || []); nextFormationId = d.nextFormationId || formations.length + 1;
   exitAngles = d.exitAngles || []; backAngles = d.backAngles || []; aisleAngles = d.aisleAngles || [];
-  resetCues(d.cues); resetShots(d.shots, d.locations); frontTogether = d.frontTogether !== false; haze = !!d.haze; sideLinks = { SR: 'all', SL: 'all', ...(d.sideLinks || {}) }; heightLinks = { SR: 'all', SL: 'all', ...(d.heightLinks || {}) };
+  resetCues(d.cues); resetShots(d.shots, d.locations, d.shootDays); frontTogether = d.frontTogether !== false; haze = !!d.haze; sideLinks = { SR: 'all', SL: 'all', ...(d.sideLinks || {}) }; heightLinks = { SR: 'all', SL: 'all', ...(d.heightLinks || {}) };
   videoSync = null; videoSaved = d.video || null;
   clearMusic(); refreshAll(); showLights();
   for (const t of d.tracks || []) {
@@ -3955,12 +3978,15 @@ function drawCueLane(X, font, fs) {
 let shots = [], nextShotId = 1;
 // places the dance is filmed: each has a name, a description, a picture and set pieces; each shot is at one of them
 let locations = [], nextLocId = 1;
+// filming days: a date, start and finish times, and the locations filmed that day
+let shootDays = [], nextDayId = 1;
 const locOf = s => s && s.loc ? locations.find(l => l.id === s.loc) || null : null;
 const SIZES = [['ews', 'Extreme wide'], ['wide', 'Wide'], ['mws', 'Medium wide'], ['mid', 'Mid'], ['mcu', 'Medium close-up'], ['cu', 'Close-up'], ['bcu', 'Big close-up']];
 const ANGLES = [['front', 'Front'], ['back', 'Back'], ['side', 'Side'], ['diagonal', 'Diagonal'], ['low', 'Low angle'], ['high', 'High angle'], ['bird', "Bird's eye (from above)"], ['worm', "Worm's eye (from the floor)"]];
 const MOVES = [['still', 'Still'], ['pan', 'Pan'], ['tilt', 'Tilt'], ['zoomIn', 'Zoom in'], ['zoomOut', 'Zoom out'], ['handheld', 'Handheld'], ['track', 'Track alongside'], ['dollyIn', 'Dolly in'], ['dollyOut', 'Dolly out'], ['circle', 'Circle around'], ['craneUp', 'Crane up'], ['craneDown', 'Crane down']];
 const optionsOf = list => list.map(([k, n]) => `<option value="${k}">${n}</option>`).join('');
-function resetShots(list, locs) {
+function resetShots(list, locs, days) {
+  shootDays = (days || []).map(d => ({ ...d, locs: [...(d.locs || [])] })); nextDayId = Math.max(1, ...shootDays.map(d => d.id + 1));
   shots = (list || []).map(s => ({ ...s })); nextShotId = Math.max(1, ...shots.map(s => s.id + 1));
   locations = (locs || []).map(l => ({ ...l, props: [...(l.props || [])] })); nextLocId = Math.max(1, ...locations.map(l => l.id + 1));
   settleShots();
@@ -4338,11 +4364,100 @@ function showLocations() {
     list.appendChild(li);
   });
 }
+// ---------- shoot days and the shoot schedule ----------
+function addShootDay() {
+  shootDays.push({ id: nextDayId++, date: '', start: '09:00', end: '17:00', locs: locations.map(l => l.id) });
+  showShootDays(); autosave();
+}
+function showShootDays() {
+  const list = $('dayList'); if (!list) return; list.innerHTML = '';
+  shootDays.forEach((d, i) => {
+    const li = document.createElement('li');
+    li.innerHTML = `<div class="top"><b>Day ${i + 1}</b><input class="ddate" type="date"><button class="x" title="Remove">×</button></div>
+      <div class="drow"><label>Start <input class="dstart" type="time"></label><label>Finish <input class="dend" type="time"></label></div>
+      <div class="dlocs"><span>Filming at:</span></div>`;
+    const f = k => li.querySelector('.' + k);
+    [['ddate', 'date'], ['dstart', 'start'], ['dend', 'end']].forEach(([k, key]) => { f(k).value = d[key] || ''; f(k).addEventListener('change', () => { d[key] = f(k).value; autosave(); }); });
+    if (locations.length) locations.forEach(l => {
+      const lab = document.createElement('label'), cb = document.createElement('input');
+      cb.type = 'checkbox'; cb.checked = d.locs.includes(l.id);
+      cb.addEventListener('change', () => { d.locs = cb.checked ? [...d.locs, l.id] : d.locs.filter(id => id !== l.id); autosave(); });
+      lab.append(cb, ` ${l.name || 'Unnamed place'}`); f('dlocs').appendChild(lab);
+    });
+    else f('dlocs').append(' everything (add locations to split the shoot by place)');
+    f('x').onclick = () => { shootDays.splice(i, 1); showShootDays(); autosave(); };
+    list.appendChild(li);
+  });
+}
+// minutes for a shot: three takes of it, resetting between them, and time to rehearse a camera move
+const shotMinutes = s => Math.max(3, Math.ceil(s.len * 3 / 60) + 2) + (MOVE_BY[s.move] || s.move === 'handheld' ? 5 : 0);
+const clockText = m => { const h = Math.floor(m / 60) % 24, mm = Math.round(m % 60); return `${(h + 11) % 12 + 1}:${String(mm).padStart(2, '0')} ${h < 12 ? 'am' : 'pm'}`; };
+const minutesOf = t => { const [h, m] = String(t || '').split(':').map(Number); return isFinite(h) ? h * 60 + (m || 0) : null; };
+function whoFor(list) {
+  if (!dancers.length) return 'Everyone';
+  if (list.some(s => !s.who || s.who === 'all')) return 'Everyone';
+  const names = dancers.filter(d => list.some(s => String(s.who) === String(d.id))).map(d => d.name);
+  return names.length ? names.join(', ') : 'Everyone';
+}
+// each filming day's plan: its places, and time blocks with what happens, who is needed and how long it takes
+function shootPlan() {
+  const days = shootDays.length ? shootDays : [{ date: '', start: '09:00', end: '17:00', locs: null }];
+  const spots = cameraSpots(), groups = [];
+  spots.forEach(sp => { let g = groups.find(x => x.loc === sp.loc); if (!g) { g = { loc: sp.loc, spots: [] }; groups.push(g); } g.spots.push(sp); });
+  const perDay = days.map(() => []);
+  groups.forEach(g => {
+    let k = days.findIndex(d => !d.locs || (g.loc && d.locs.includes(g.loc.id)));
+    if (k < 0) k = g.loc ? days.length - 1 : 0;   // a place on no day goes on the last; shots with no place set, on the first
+    perDay[k].push(g);
+  });
+  return days.map((d, k) => {
+    const start = minutesOf(d.start) ?? 540, end = minutesOf(d.end), long = end !== null && end - start >= 360;
+    const blocks = [], add = b => blocks.push(b);
+    add({ what: 'Arrive and warm up', mins: 30, who: 'Everyone' });
+    add({ what: 'Set up lights and camera', mins: 30, who: 'Camera and lights crew' });
+    add({ what: 'Walk-through', mins: 15, who: 'Everyone', detail: 'Run the dance once with the music, then walk through each camera spot.' });
+    let sinceBreak = 75, lunched = false;
+    perDay[k].forEach((g, gi) => {
+      const name = g.loc ? g.loc.name || 'Unnamed place' : 'the place not set yet';
+      if (gi > 0) { add({ what: `Move to ${name}`, mins: 30, who: 'Everyone' }); sinceBreak = 0; }
+      add({ what: `Establishing shots of ${name}`, mins: 5, who: 'Camera crew', detail: 'Still wide shots of the whole place, for reference and for the edit.' });
+      g.spots.forEach((sp, si) => {
+        const elapsed = blocks.reduce((t, b) => t + b.mins, 0);
+        if (si > 0 || gi > 0) {
+          if (long && !lunched && elapsed >= (end - start) / 2) { add({ what: 'Lunch', mins: 45, who: 'Everyone' }); lunched = true; sinceBreak = 0; }
+          else if (sinceBreak >= 90) { add({ what: 'Break', mins: 10, who: 'Everyone' }); sinceBreak = 0; }
+        }
+        const mins = 10 + sp.shots.reduce((t, { s }) => t + shotMinutes(s), 0);
+        add({ what: `${sp.name}: ${sp.where}`, mins, who: whoFor(sp.shots.map(x => x.s)), shots: sp.shots });
+        sinceBreak += mins;
+      });
+    });
+    add({ what: 'Pack up', mins: 30, who: 'Everyone' });
+    let t = start; blocks.forEach(b => { b.at = t; t += b.mins; });
+    return { day: d, n: k + 1, places: perDay[k].map(g => g.loc ? g.loc.name || 'Unnamed place' : 'Place not set'), blocks, start, end, finish: t };
+  });
+}
+function printSchedule() {
+  if (playing) togglePlay();
+  const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const b = beatLen(), counts = s => +(s / b).toFixed(2), title = esc($('danceName').value), plan = shootPlan();
+  const dateText = d => d ? new Date(d + 'T12:00').toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }) : 'Date not set';
+  $('printArea').innerHTML = plan.map(p => `<section class="ppage daypage"><header><h2>${title}: Shoot schedule${plan.length > 1 ? `, day ${p.n} of ${plan.length}` : ''}</h2>
+      <div class="pmeta">${dateText(p.day.date)} · ${p.places.length ? p.places.map(esc).join(', ') : 'No shots this day'} · ${clockText(p.start)} to ${p.end !== null ? clockText(p.end) : '?'}</div></header>
+    ${p.end !== null && p.finish > p.end ? `<div class="overrun">This plan runs ${p.finish - p.end} minutes past the finish time. Leave out the "can drop" shots, or add a day.</div>` : ''}
+    <div class="sched">${p.blocks.map(bk => `<div class="sblock${bk.shots ? ' spotblock' : ''}"><span class="btime">${clockText(bk.at)}</span><div><span class="bwhat">${esc(bk.what)}</span> <span class="bmins">${bk.mins} min</span>
+      <div class="bwho">Who: ${esc(bk.who)}</div>${bk.detail ? `<div class="bdetail">${esc(bk.detail)}</div>` : ''}
+      ${bk.shots ? `<ul class="bshots">${bk.shots.map(({ s, n }) => `<li><span class="tick${s.filmed ? ' done' : ''}"></span> Shot ${n}${s.section ? ` · ${esc(s.section)}` : ''}${s.name ? ` · ${esc(s.name)}` : ''} · ${counts(s.len)} counts · 3 takes · ${esc(nameIn(SIZES, s.size))} · ${esc(moveText(s))} · ${s.lens || 35} mm${s.drop ? ' <span class="sbdrop">Can drop</span>' : ''}</li>`).join('')}</ul>` : ''}</div></div>`).join('')}</div>
+    <h3 class="fnhead">Filming notes</h3>
+    <table class="cues fnotes"><thead><tr><th>Card</th><th>Shots</th><th>What was filmed</th><th>Notes</th></tr></thead><tbody>${'<tr><td>&nbsp;</td><td></td><td></td><td></td></tr>'.repeat(6)}</tbody></table>
+    <p class="backup">Before anyone leaves: back up every card to two drives, and check that both copies play.</p></section>`).join('');
+  window.print();
+}
 const setPieces = l => [...props.filter(p => l.props.includes(p.id)).map(p => p.label || p.kind), ...(l.extra || '').split('\n').map(x => x.trim()).filter(Boolean)];
 function showShots() {
   const list = $('shotList'); list.innerHTML = '';
   $('noShots').hidden = shots.length > 0;
-  showLocations(); showShootOrder();
+  showLocations(); showShootDays(); showShootOrder();
   const b = beatLen(), inCounts = sec => Math.round(sec / b * 100) / 100;
   $('shotSections').innerHTML = [...new Set(shots.map(s => s.section).filter(Boolean))].map(n => `<option value="${n.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"></option>`).join('');
   shots.forEach((s, i) => {
@@ -4413,6 +4528,8 @@ function drawShotLane(X, font, fs) {
 $('addShot').onclick = addShot;
 $('printShotsBtn').onclick = printStoryboard;
 $('addLoc').onclick = addLocation;
+$('addDay').onclick = addShootDay;
+$('printSchedule').onclick = printSchedule;
 const cutLength = () => shots.length ? Math.max(0, shotsEnd() - shots[0].time) : 0;
 // the rough cut: the shots one after another through their cameras, with the music
 $('watchCut').onclick = () => {
@@ -4844,7 +4961,7 @@ function hook3DPointer(canvas) {
 
 // each change to the dancers or set pieces is remembered; a whole drag counts as one change
 let undoStack = [], redoStack = [], lastState = null;
-const snapshot = () => JSON.stringify({ dancers, props: props.map(({ inputs, ...p }) => p), formations, cues, shots: shots.map(({ pic, ...s }) => s), locations: locations.map(({ pic, ...l }) => l) });
+const snapshot = () => JSON.stringify({ dancers, props: props.map(({ inputs, ...p }) => p), formations, cues, shots: shots.map(({ pic, ...s }) => s), locations: locations.map(({ pic, ...l }) => l), shootDays });
 function record() {
   const now = snapshot();
   if (lastState === null) { lastState = now; return; }
@@ -4856,6 +4973,7 @@ function applyState(state) {
   const s = JSON.parse(state);
   dancers = s.dancers; props = s.props; formations = s.formations || []; if (s.cues) cues = s.cues;
   if (s.shots) { const pics = new Map(shots.map(x => [x.id, x.pic])); shots = s.shots.map(x => ({ ...x, pic: pics.get(x.id) || null })); }
+  if (s.shootDays) shootDays = s.shootDays;
   if (s.locations) { const pics = new Map(locations.map(x => [x.id, x.pic])); locations = s.locations.map(x => ({ ...x, pic: pics.get(x.id) || null })); }
   lastState = state;
   showFormations(); showCues(); showShots(); showLights(); lightsChanged(); updatePlayable(); drawTimeline(); placeAt(position());
