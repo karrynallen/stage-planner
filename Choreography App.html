@@ -219,6 +219,18 @@
   .ppage table.cues th { font-size:11px; color:#6b7280; text-transform:uppercase; letter-spacing:.04em; }
   .ppage table.cues td:first-child { font-weight:700; font-size:14px; }
   .ppage table.cues tr { break-inside:avoid; }
+  .ppage .sbgrid { display:grid; grid-template-columns:repeat(3, 1fr); gap:10px 14px; }
+  .ppage .sbpanel { break-inside:avoid; font-size:11px; line-height:1.35; }
+  .ppage .sbpic { aspect-ratio:16 / 9; background:#f1f2f6; border:1px solid #c9cdd6; border-radius:4px; overflow:hidden; display:flex; align-items:center; justify-content:center; color:#8a90a0; margin-bottom:4px; }
+  .ppage .sbpic img { width:100%; height:100%; object-fit:cover; display:block; }
+  .ppage .sbhead { font-size:12px; }
+  .ppage .sbdrop { margin-left:6px; padding:0 5px; border:1px solid #b07d00; border-radius:3px; color:#8a6a00; font-size:10px; }
+  .ppage .sbname { font-weight:600; }
+  .ppage .sbwhen, .ppage .sbhow { color:#4b5160; }
+  .ppage .sbnotes { font-style:italic; }
+  .ppage table.shotlist { font-size:10.5px; }
+  .ppage table.shotlist td:first-child { font-size:12px; }
+  .ppage .tick { display:inline-block; width:12px; height:12px; border:1px solid #6b7280; border-radius:2px; }
   .ppage .legend { display:flex; flex-wrap:wrap; gap:4px 14px; font-size:11px; margin-top:4px; }
   .ppage .legend span { display:inline-flex; align-items:center; gap:4px; }
   .ppage .legend i { width:10px; height:10px; border-radius:50%; border:1px solid #1f2430; display:inline-block; }
@@ -395,6 +407,7 @@
     <datalist id="shotSections"></datalist>
     <ul id="shotList"></ul>
     <p class="hint" id="noShots">No shots yet.</p>
+    <button class="btn light" id="printShotsBtn" title="Print or save a PDF of the storyboard, the shot list and a floor plan of the cameras">Print the storyboard</button>
     <p class="hint">Plan a dance film shot by shot, in the order they will be edited. Each shot starts on a count and lasts a number of counts; the next shot starts where it ends. Give each part of the dance a section name, such as "Anna's solo".</p>
     <p class="hint">Shot sizes go from extreme wide (the whole space) to big close-up (a detail of the face or body).</p>
     <p class="hint">Each shot has its own camera. On the stage plan, the blue camera shows where it is and the shaded cone what it sees: drag the camera anywhere, even among the dancers, and drag the white dot to turn it. In the 3D view, you see through the camera of the shot the playhead is in; drag the 3D view to move that camera around, and scroll to move it closer. A longer lens sees less; a low camera height makes a low angle. Click a shot's picture button to take its picture.</p>
@@ -3996,6 +4009,73 @@ function shotCameraAt(s, k, t) {
   return { view: { yaw: mix(v.yaw, f.yaw), pitch: mix(v.pitch, f.pitch), dist: mix(v.dist, f.dist), target: v.target.map((x, i) => mix(x, f.target[i])) }, lens: lensNow };
 }
 const shotProgress = s => Math.min(1, Math.max(0, (position() - s.time) / (s.len || 1)));
+// a camera move in words, such as "Dolly in, 6 ft closer"
+function moveText(s) {
+  const name = (MOVES.find(m => m[0] === s.move) || MOVES[0])[1], m = MOVE_BY[s.move];
+  if (!m) return name;
+  if (s.move === 'zoomIn' || s.move === 'zoomOut') return `${name}, to ${moveBy(s)} mm`;
+  return `${name}, ${moveBy(s)} ${m.unit}`;
+}
+const nameIn = (list, k) => (list.find(x => x[0] === k) || ['', ''])[1];
+// the storyboard on paper: panels in edit order, six to a page; a shot list for the shoot; a floor plan of the cameras
+function printStoryboard() {
+  if (playing) togglePlay();
+  const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const b = beatLen(), counts = s => +(s / b).toFixed(2), title = esc($('danceName').value);
+  const when = s => { const c = countAt(s.time); return `${c ? `8-count ${c.eight}, count ${c.count}` : 'At the very start'} (${fmt(s.time)})`; };
+  const height = s => `${Math.round(shotCamera(s).pos[1] * 2) / 2} ft`;
+  const panel = (s, i) => `<div class="sbpanel"><div class="sbpic">${s.pic ? `<img src="${s.pic}" alt="">` : '<span>No picture yet</span>'}</div>
+    <div class="sbhead"><b>Shot ${i + 1}</b>${s.section ? ` · ${esc(s.section)}` : ''}${s.drop ? '<span class="sbdrop">Can drop</span>' : ''}</div>
+    ${s.name ? `<div class="sbname">${esc(s.name)}</div>` : ''}<div class="sbwhen">${when(s)} · ${counts(s.len)} counts</div>
+    <div class="sbhow">${esc(nameIn(SIZES, s.size))} · ${esc(nameIn(ANGLES, s.angle))} · ${esc(moveText(s))} · ${s.lens || 35} mm</div>
+    ${s.notes ? `<div class="sbnotes">${esc(s.notes)}</div>` : ''}</div>`;
+  const pages = [];
+  for (let i = 0; i < Math.max(1, shots.length); i += 6) {
+    const part = shots.slice(i, i + 6);
+    pages.push(`<section class="ppage sbpage"><header><h2>${title}: Storyboard</h2><div class="pmeta">${shots.length ? `Shots ${i + 1} to ${i + part.length} of ${shots.length}` : 'No shots yet'}</div></header>
+      <div class="sbgrid">${part.map((s, k) => panel(s, i + k)).join('')}</div></section>`);
+  }
+  const rows = shots.map((s, i) => `<tr><td>${i + 1}</td><td>${esc(s.section || '')}</td><td>${esc(s.name || '')}</td><td>${when(s)}</td><td>${counts(s.len)}</td>
+    <td>${esc(nameIn(SIZES, s.size))}</td><td>${esc(nameIn(ANGLES, s.angle))}</td><td>${esc(moveText(s))}</td><td>${s.lens || 35} mm</td><td>${height(s)}</td>
+    <td>${s.drop ? 'Yes' : ''}</td><td>${esc(s.notes || '')}</td><td><span class="tick"></span></td></tr>`).join('');
+  pages.push(`<section class="ppage"><header><h2>${title}: Shot list</h2><div class="pmeta">${shots.length} shot${shots.length === 1 ? '' : 's'} · ${+(60 / b).toFixed(1)} beats a minute</div></header>
+    <table class="cues shotlist"><thead><tr>${['Shot', 'Section', 'What we see', 'Starts', 'Counts', 'Size', 'Angle', 'Camera', 'Lens', 'Height', 'Can drop', 'Notes', 'Filmed'].map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></section>`);
+  $('printArea').innerHTML = pages.join('');
+  // the floor plan: the stage with the dancers where they are at the first shot, and every shot's camera
+  const keep = { pos: basePos, sel: selected, prop: selectedProp };
+  quiet = true; selected = null; selectedProp = null;
+  if (shots.length) { basePos = shots[0].time; placeAt(basePos); }
+  const tab = $('tabFilm').hidden; $('tabFilm').hidden = true; draw(); $('tabFilm').hidden = tab;   // drawn without the live camera and its handles
+  const svg = fitClone(); svg.removeAttribute('id');
+  svg.querySelectorAll('.phandle, .pwidth, .hsize, .hrot, #camLayer').forEach(e => e.remove());
+  svg.querySelectorAll('[id]').forEach(e => { e.id = `${e.id}-cam`; });
+  svg.querySelectorAll('[clip-path]').forEach(e => e.setAttribute('clip-path', e.getAttribute('clip-path').replace(/#([\w-]+)/, '#$1-cam')));
+  const g = el('g', {}), box = { x0: fitView.x, y0: fitView.y, x1: fitView.x + fitView.w, y1: fitView.y + fitView.h };
+  shots.forEach((s, i) => {
+    const c = shotCamera(s), x = center.x + c.pos[0], y = center.y + c.pos[2], ax = center.x + c.target[0], ay = center.y + c.target[2];
+    if (MOVE_BY[s.move]) {
+      const pts = Array.from({ length: 25 }, (_, k) => shotCamera({ view: shotCameraAt(s, k / 24, 0).view }).pos);
+      if (pts.some(p => Math.hypot(p[0] - c.pos[0], p[2] - c.pos[2]) > 0.3)) {
+        g.appendChild(el('polyline', { class:'shotpath', points: pts.map(p => `${center.x + p[0]},${center.y + p[2]}`).join(' '), fill:'none', stroke:'#2f5f8f', 'stroke-width':0.16, 'stroke-dasharray':'0.4 0.3' }));
+        pts.forEach(p => { box.x0 = Math.min(box.x0, center.x + p[0] - 2); box.x1 = Math.max(box.x1, center.x + p[0] + 2); box.y0 = Math.min(box.y0, center.y + p[2] - 2); box.y1 = Math.max(box.y1, center.y + p[2] + 2); });
+      }
+    }
+    g.appendChild(el('line', { x1:x, y1:y, x2:ax, y2:ay, stroke:'#2f5f8f', 'stroke-width':0.1, 'stroke-dasharray':'0.5 0.3' }));
+    const cam = el('g', { class:'pcam', transform:`translate(${x} ${y}) rotate(${Math.atan2(ay - y, ax - x) * 180 / Math.PI})` });
+    cam.appendChild(el('rect', { x:-1.3, y:-0.75, width:1.8, height:1.5, rx:0.25, fill:'#2f5f8f' }));
+    cam.appendChild(el('path', { d:'M 0.5 -0.45 L 1.3 -0.8 L 1.3 0.8 L 0.5 0.45 Z', fill:'#2f5f8f' }));
+    g.appendChild(cam);
+    g.appendChild(el('text', { class:'pcamnum', x, y:y + 2, 'font-size':1.1, 'text-anchor':'middle', fill:'#2f5f8f', 'font-weight':700, 'font-family':'-apple-system, system-ui, sans-serif' }, String(i + 1)));
+    box.x0 = Math.min(box.x0, x - 3); box.x1 = Math.max(box.x1, x + 3); box.y0 = Math.min(box.y0, y - 3); box.y1 = Math.max(box.y1, y + 4.5);   // room for its number
+  });
+  svg.appendChild(g); svg.setAttribute('viewBox', `${box.x0} ${box.y0} ${box.x1 - box.x0} ${box.y1 - box.y0}`);
+  const page = document.createElement('section'); page.className = 'ppage camplan';
+  page.innerHTML = `<header><h2>${title}: Camera floor plan</h2><div class="pmeta">Each number is a shot's camera; the dashed line shows where it looks, the dotted line where a moving camera goes. Dancers are where they are at the first shot.</div></header>`;
+  page.appendChild(svg); $('printArea').appendChild(page);
+  basePos = keep.pos; selected = keep.sel; selectedProp = keep.prop;
+  placeAt(basePos); draw(); quiet = false; showTime();
+  window.print();
+}
 // lenses, by focal length on a full-frame camera; the 3D view's height of view matches
 const LENSES = [[18, '18 mm (very wide)'], [24, '24 mm (wide)'], [35, '35 mm (normal)'], [50, '50 mm'], [85, '85 mm (long)'], [135, '135 mm (very long)']];
 const lensFov = mm => 2 * Math.atan(12 / (+mm || 35)) * 180 / Math.PI;
@@ -4149,6 +4229,7 @@ function drawShotLane(X, font, fs) {
   });
 }
 $('addShot').onclick = addShot;
+$('printShotsBtn').onclick = printStoryboard;
 
 // ---------- 3D view ----------
 // A theatre like Light Lab's, drawn with three.js: the stage floor, a cyc, black legs and borders, a red main curtain,
@@ -4702,6 +4783,7 @@ function fitToScreen() {
 }
 function fitClone() {   // a copy of the stage showing all of it, for printing and videos
   const svg = svgEl.cloneNode(true);
+  svg.style.display = '';   // shown even while the 3D view hides the plan
   svg.setAttribute('viewBox', `${fitView.x} ${fitView.y} ${fitView.w} ${fitView.h}`);
   return svg;
 }

@@ -2729,6 +2729,46 @@ test('film: the plan shows where a moving camera goes; editing a moving shot wor
   ok(app('JSON.stringify(shots[0].view)') !== before, 'the start camera moved'); eq(app('shots[0].move'), 'dollyIn', 'still a dolly');
 });
 
+async function printSetup() {   // three shots: a framed close-up with a picture, a dolly that can be dropped, a wide shot
+  await frameSetup(); W.print = () => {};
+  set(shotField(0, 'sname'), "Ava's face"); set(shotField(0, 'ssection'), 'Opening'); set(shotField(0, 'swho'), String(app('dancers[0].id'))); set(shotField(0, 'ssize'), 'cu'); click(shotField(0, 'sframe')); click(shotField(0, 'spic'));
+  set(shotField(0, 'snotes'), 'Hold on her eyes');
+  app('seek(4)'); click('addShot'); set(shotField(1, 'smove'), 'dollyIn'); set(shotField(1, 'sdrop'), true); set(shotField(1, 'slen'), 4);
+  app('seek(6)'); click('addShot'); set(shotField(2, 'ssection'), 'Finale'); set(shotField(2, 'sangle'), 'high');
+}
+test('film: Print the storyboard: panels in edit order with each picture and what to film', async () => {
+  await printSetup(); app('seek(5)'); const before = app('position()');
+  ok($('printShotsBtn'), 'a print button in the Film tab'); click('printShotsBtn');
+  const panels = [...D.querySelectorAll('#printArea .sbpanel')]; eq(panels.length, 3, 'a panel for each shot');
+  ok(panels[0].querySelector('img') && panels[0].querySelector('img').src.startsWith('data:image/jpeg'), 'with its picture');
+  ok(!panels[1].querySelector('img') && panels[1].textContent.includes('No picture yet'), 'a box where there is no picture');
+  const t0 = panels[0].textContent;
+  ['Shot 1', 'Opening', "Ava's face", '8-count 1, count 1', '8 counts', 'Close-up', 'Front', 'Still', '35 mm', 'Hold on her eyes'].forEach(w => ok(t0.includes(w), `panel 1 has "${w}": ${t0}`));
+  ok(panels[1].textContent.includes('Dolly in, 6 ft closer'), panels[1].textContent); ok(panels[1].textContent.includes('Can drop'), 'marked can drop');
+  ok(panels[2].textContent.includes('Finale') && panels[2].textContent.includes('High angle'));
+  eq(app('position()'), before, 'the playhead stays where it was'); ok(!$('tabFilm').hidden, 'still in the Film tab');
+  app('for (let i = 0; i < 5; i++) { seek(shotsEnd()); addShot(); }'); click('printShotsBtn');
+  eq(D.querySelectorAll('#printArea .ppage.sbpage').length, 2, 'six panels to a page');
+});
+test('film: the printout has a shot list for the shoot and a floor plan of the cameras', async () => {
+  await printSetup(); click('printShotsBtn');
+  const table = D.querySelector('#printArea table.shotlist'); ok(table, 'a shot list');
+  eq([...table.querySelectorAll('th')].map(th => th.textContent).join(', '), 'Shot, Section, What we see, Starts, Counts, Size, Angle, Camera, Lens, Height, Can drop, Notes, Filmed');
+  const rows = [...table.querySelectorAll('tbody tr')]; eq(rows.length, 3);
+  ok(rows[1].textContent.includes('Dolly in, 6 ft closer') && rows[1].textContent.includes('Yes'), rows[1].textContent);
+  ok(rows[0].querySelector('td:last-child .tick'), 'a box to tick when it is filmed');
+  const plan = D.querySelector('#printArea .camplan svg'); ok(plan, 'a floor plan');
+  eq(plan.querySelectorAll('.pcam').length, 3, 'every shot camera'); eq([...plan.querySelectorAll('.pcamnum')].map(t => t.textContent).join(), '1,2,3', 'numbered');
+  eq(plan.querySelectorAll('.shotpath').length, 1, "the dolly's path");
+  ok(!plan.querySelector('.phandle, .shotaim'), 'no handles');
+});
+
+test('film: printed plans show even while the 3D view is on (the floor plan, and the formation pages)', async () => {
+  await printSetup(); ok(app('view3d'), '3D is on'); click('printShotsBtn');
+  const plan = D.querySelector('#printArea .camplan svg'); ok(plan.style.display !== 'none', 'the camera floor plan shows');
+  click('printBtn'); ok([...D.querySelectorAll('#printArea .ppage svg')].every(s => s.style.display !== 'none'), 'the formation pages show');
+});
+
 // ---------- run ----------
 (async () => {
   const lines = []; let failed = 0;
