@@ -2765,7 +2765,7 @@ test('film: Print the storyboard: panels in edit order with each picture and wha
 test('film: the printout has a shot list for the shoot and a floor plan of the cameras', async () => {
   await printSetup(); click('printShotsBtn');
   const table = D.querySelector('#printArea table.shotlist'); ok(table, 'a shot list');
-  eq([...table.querySelectorAll('th')].map(th => th.textContent).join(', '), 'Shot, Section, What we see, Starts, Counts, Size, Angle, Camera, Lens, Height, Can drop, Notes, Filmed');
+  eq([...table.querySelectorAll('th')].map(th => th.textContent).join(', '), 'Shot, Section, Location, What we see, Starts, Counts, Size, Angle, Camera, Lens, Height, Can drop, Notes, Filmed');
   const rows = [...table.querySelectorAll('tbody tr')]; eq(rows.length, 3);
   ok(rows[1].textContent.includes('Dolly in, 6 ft closer') && rows[1].textContent.includes('Yes'), rows[1].textContent);
   ok(rows[0].querySelector('td:last-child .tick'), 'a box to tick when it is filmed');
@@ -2860,6 +2860,60 @@ test('film: two camera spots that sound the same also say how far from center ea
   ok(heads[0] !== heads[1], heads.join(' / '));
   ok(heads[0].includes('10 ft toward stage right') && heads[0].includes('2 ft upstage'), heads[0]);
   ok(heads[1].includes('3 ft downstage'), heads[1]);
+});
+
+const locCards = () => [...D.querySelectorAll('#locList li')];
+const locField = (i, k) => locCards()[i].querySelector('.' + k);
+async function pngFile(name = 'Park.png') {   // a small picture, as if picked from the computer
+  const c = D.createElement('canvas'); c.width = 400; c.height = 300; const g = c.getContext('2d'); g.fillStyle = '#3a7'; g.fillRect(0, 0, 400, 300);
+  const blob = await new Promise(r => c.toBlob(r, 'image/png')); return new W.File([blob], name, { type: 'image/png' });
+}
+async function locSetup() {   // two locations, a box on the stage, and two shots
+  await frameSetup(); addProp('box'); click('tabFilmBtn');
+  click('addLoc'); click('addLoc');
+  set(locField(0, 'lname'), 'Studio'); set(locField(1, 'lname'), 'Park');
+}
+test('film: a dance can have more than one location, each with a name, description, picture and set pieces', async () => {
+  await locSetup(); eq(locCards().length, 2, 'two locations');
+  set(locField(1, 'ldesc'), 'The big oak by the pond, morning light');
+  const dt = new W.DataTransfer(); dt.items.add(await pngFile()); const inp = locField(1, 'lpicfile'); inp.files = dt.files; inp.dispatchEvent(new W.Event('change', { bubbles: true }));
+  await waitFor(() => app('locations[1].pic'));
+  ok(app('locations[1].pic').startsWith('data:image/jpeg'), 'the picture is kept'); ok(locField(1, 'lthumb').src.startsWith('data:image/jpeg'), 'and shown');
+  const box = locField(1, 'lprops').querySelector('input[type=checkbox]'); ok(box, 'a tick for each Set & props item'); set(box, true);
+  set(locField(1, 'lextra'), 'Picnic blanket\nBench');
+  eq(app('locations[1].name'), 'Park'); eq(app('locations[1].desc'), 'The big oak by the pond, morning light');
+  eq(JSON.stringify(app('locations[1].props')), JSON.stringify([app('props[0].id')])); eq(app('locations[1].extra'), 'Picnic blanket\nBench');
+  await loadApp(); click('tabFilmBtn');
+  eq(app('locations.map(l => l.name).join()'), 'Studio,Park', 'kept after the page closes'); ok(app('locations[1].pic'), 'with the picture');
+  click(locField(0, 'x')); eq(app('locations.map(l => l.name).join()'), 'Park', 'a location can be removed');
+});
+test('film: each shot is at one location; a new shot takes the one before it', async () => {
+  await locSetup();
+  const opts = [...shotField(0, 'sloc').options].map(o => o.textContent); eq(opts.join(), 'Not set yet,Studio,Park');
+  set(shotField(0, 'sloc'), String(app('locations[1].id'))); eq(app('shots[0].loc'), app('locations[1].id'));
+  app('seek(shotsEnd())'); click('addShot'); eq(app('shots[1].loc'), app('locations[1].id'), 'the new shot is in the park too');
+  click(locField(1, 'x')); eq(app('shots.map(s => s.loc || 0).join()'), '0,0', 'removing a location clears it from its shots');
+});
+test('film: with just one location, new shots are there', async () => {
+  await frameSetup(); click('addLoc'); app('seek(shotsEnd())'); click('addShot');
+  eq(app('shots[1].loc'), app('locations[0].id'));
+});
+test('film: the shooting order keeps each location apart, and the printout shows locations', async () => {
+  await locSetup(); W.print = () => {};
+  app('seek(shotsEnd())'); click('addShot'); camAt(0, 0, 20); camAt(1, 0, 20);   // the same camera place, but in two different locations
+  set(shotField(0, 'sloc'), String(app('locations[0].id'))); set(shotField(1, 'sloc'), String(app('locations[1].id')));
+  const heads = [...D.querySelectorAll('#shootList .spothead')].map(h => h.textContent); eq(heads.length, 2, 'two spots, not one');
+  ok(heads[0].includes('Studio') && heads[1].includes('Park'), heads.join(' / '));
+  set(locField(1, 'ldesc'), 'By the pond'); click('printShotsBtn');
+  const lp = D.querySelector('#printArea .locpage'); ok(lp, 'a locations page'); ok(lp.textContent.includes('Park') && lp.textContent.includes('By the pond'));
+  ok(D.querySelector('#printArea .sbpanel').textContent.includes('Studio'), 'each storyboard panel says where');
+  ok([...D.querySelectorAll('#printArea table.shotlist th')].some(th => th.textContent === 'Location'), 'the shot list has a Location column');
+});
+test('film: dances saved before locations still open, with none', async () => {
+  await freshApp();
+  app(`applyDance({ app: 'stage-planner', dancers: [], props: [], formations: [], shots: [{ id: 1, name: 'Old', time: 0, len: 4, size: 'wide', angle: 'front', move: 'still', lens: 35 }] })`);
+  await pause(100); click('tabFilmBtn');
+  eq(app('locations.length'), 0); eq(shotCards().length, 1); eq(shotField(0, 'sloc').value, '');
 });
 
 // ---------- run ----------
