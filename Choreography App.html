@@ -83,6 +83,9 @@
   #shotList .snotes { width:100%; margin-top:6px; padding:5px 7px; font-size:13px; }
   #shotList .spicrow { display:flex; align-items:center; gap:8px; margin-top:6px; }
   #shotList .sthumb { width:120px; border-radius:4px; border:1px solid var(--line); background:#111; }
+  #shotList .sframerow { display:flex; gap:6px; }
+  #shotList .sframerow select { flex:1; min-width:0; }
+  #shotList .sframe { padding:3px 8px; border:1px solid var(--line); background:#fff; border-radius:6px; font-size:12px; cursor:pointer; white-space:nowrap; }
   #shotList .spic { padding:5px 8px; border:1px solid var(--line); background:#fff; border-radius:6px; font-size:12px; cursor:pointer; }
   #cueList li { padding:8px; border:1px solid var(--line); border-radius:8px; margin-bottom:6px; font-size:12px; color:var(--muted); }
   #cueList li.sel { border-color:#d4a514; background:#fffbea; }
@@ -863,6 +866,7 @@ function setTab(t) {
   [['stage', 'tabStage'], ['dancers', 'tabDancers'], ['props', 'tabProps'], ['formations', 'tabFormations'], ['lights', 'tabLights'], ['film', 'tabFilm']].forEach(([name, id]) => {
     $(id).hidden = t !== name; $(id + 'Btn').classList.toggle('on', t === name);
   });
+  if (t === 'film' && typeof showShots === 'function' && shots.length) showShots();   // the dancers to frame may have changed
   if (typeof drawCamLayer === 'function') { drawCamLayer(); render3D(); }   // the shot camera shows only in the Film tab
 }
 $('tabStageBtn').onclick = () => setTab('stage');
@@ -3952,6 +3956,41 @@ function aimShot(s, pos, target) {
   s.view = { yaw: Math.atan2(dx, dz), pitch: Math.atan2(dy, Math.max(flat, 1e-6)), dist: Math.hypot(flat, dy), target: target.slice() };
   if (S3D.filmId === s.id) S3D.filmId = null;
 }
+// framing: how much of a 5.5 ft dancer each shot size shows (the height of the picture, in feet) and where its middle is
+const FRAMING = { ews: [8, 2.9], wide: [7.7, 2.9], mws: [4.2, 3.6], mid: [3, 4.2], mcu: [1.9, 4.7], cu: [1.2, 5], bcu: [0.7, 5.1] };
+// which way the camera faces the dancers (yaw 0 is from the audience) for each angle
+const ANGLE_YAW = { front: 0, back: Math.PI, side: -Math.PI / 2, diagonal: Math.PI / 4, low: 0, high: 0, bird: 0, worm: 0 };
+// place a shot's camera to show who it is of, at its shot size, from its angle, with its lens
+function frameShot(s) {
+  if (playing) togglePlay();
+  seek(s.time);   // where the dancers are when the shot starts
+  const who = s.who && s.who !== 'all' ? dancers.filter(d => d.id === s.who) : dancers;
+  const pts = who.length ? who.map(d => [d.x, d.y]) : [[0, 0]];
+  const yaw = ANGLE_YAW[s.angle] || 0, right = p => p[0] * Math.cos(yaw) - p[1] * Math.sin(yaw), depth = p => p[0] * Math.sin(yaw) + p[1] * Math.cos(yaw);
+  const span = f => { const v = pts.map(f); return [Math.min(...v), Math.max(...v)]; };
+  const [r0, r1] = span(right), [d0, d1] = span(depth), cx = (Math.min(...pts.map(p => p[0])) + Math.max(...pts.map(p => p[0]))) / 2, cz = (Math.min(...pts.map(p => p[1])) + Math.max(...pts.map(p => p[1]))) / 2;
+  const aspect = S3D.ok && S3D.camera.aspect || 1.6, half = lensFov(s.lens) * Math.PI / 360;
+  let [H, Yc] = FRAMING[s.size] || FRAMING.wide;
+  const wideK = s.size === 'ews' ? 1.8 : 1.15;   // room around the group: lots for extreme wide
+  H = Math.max(H, (r1 - r0 + 2.5) * wideK / aspect, s.size === 'ews' ? (r1 - r0 + 2.5) * 1.8 / aspect : 0);
+  let pitch, dist;
+  if (s.angle === 'bird') {   // straight down onto the floor: the picture covers where they stand
+    Yc = 0; H = Math.max(FRAMING[s.size] ? FRAMING[s.size][0] : 7.7, d1 - d0 + 3, (r1 - r0 + 3) / aspect) * (s.size === 'ews' ? 1.6 : 1);
+    pitch = 1.45; dist = H / 2 / Math.tan(half) + 5.5;
+  } else {
+    dist = H / 2 / Math.tan(half) + (d1 - d0) / 2;
+    const tilt = (camH, lo, hi) => Math.min(hi, Math.max(lo, Math.asin(Math.max(-1, Math.min(1, (camH - Yc) / dist)))));
+    if (s.angle === 'high') pitch = 0.6;
+    else if (s.angle === 'low') pitch = tilt(0.5, -0.35, 0);   // looking up, but never from under the floor
+    else if (s.angle === 'worm') {   // from the floor: back away until the camera can sit on it, looking up at most this steeply
+      const most = 0.6; if ((Yc - 0.3) / dist > Math.sin(most)) dist = (Yc - 0.3) / Math.sin(most);
+      pitch = -Math.asin((Yc - 0.3) / dist);
+    } else pitch = tilt(5, -0.35, 0.35);   // from about eye level
+  }
+  s.view = { yaw, pitch, dist, target: [cx, Yc, cz] };
+  if (S3D.filmId === s.id) S3D.filmId = null;
+  drawCamLayer(); render3D();
+}
 // on the stage plan, in the Film tab: the shot's camera, the cone it sees, and a dot where it looks; drag either
 function drawCamLayer() {
   const g = $('camLayer'); if (!g) return;
@@ -3984,7 +4023,8 @@ function showShots() {
         <span>Shot size</span><select class="ssize">${optionsOf(SIZES)}</select>
         <span>Angle</span><select class="sangle">${optionsOf(ANGLES)}</select>
         <span>Camera</span><select class="smove">${optionsOf(MOVES)}</select>
-        <span>Lens</span><select class="slens">${optionsOf(LENSES)}</select></div>
+        <span>Lens</span><select class="slens">${optionsOf(LENSES)}</select>
+        <span>Frame</span><span class="sframerow"><select class="swho" title="Who this shot is of">${optionsOf([['all', 'Everyone'], ...dancers.map(d => [String(d.id), d.name])])}</select><button class="sframe" type="button" title="Place the camera to show them at this shot size, from this angle">Frame them</button></span></div>
       <div class="srow"><label>Lasts <input class="slen" type="number" min="1" step="1"> counts</label><label>Camera height <input class="sheight" type="number" min="0.5" max="40" step="0.5"> ft</label><label><input class="sdrop" type="checkbox"> Can drop if short on time</label></div>
       <textarea class="snotes" rows="2" placeholder="Notes"></textarea>
       <div class="spicrow">${s.pic ? '<img class="sthumb" alt="">' : ''}<button class="spic" type="button" title="Take this shot's picture from the 3D view">${s.pic ? 'Take the picture again' : 'Take the picture from the 3D view'}</button></div>`;
@@ -3995,6 +4035,9 @@ function showShots() {
     text('sname', 'name'); text('ssection', 'section'); text('snotes', 'notes');
     [['ssize', 'size'], ['sangle', 'angle'], ['smove', 'move']].forEach(([k, key]) => { f(k).value = s[key]; f(k).addEventListener('change', () => { s[key] = f(k).value; autosave(); }); });
     f('sdrop').checked = !!s.drop; f('sdrop').addEventListener('change', () => { s.drop = f('sdrop').checked; autosave(); });
+    f('swho').value = s.who && dancers.some(d => d.id === s.who) ? String(s.who) : 'all';
+    f('swho').addEventListener('change', () => { s.who = f('swho').value === 'all' ? 'all' : +f('swho').value; autosave(); });
+    f('sframe').onclick = () => { frameShot(s); showShots(); autosave(); };
     f('slens').value = String(s.lens || 35); f('slens').addEventListener('change', () => { s.lens = +f('slens').value; drawCamLayer(); render3D(); autosave(); });
     f('sheight').value = Math.round(shotCamera(s).pos[1] * 2) / 2;
     f('sheight').addEventListener('change', () => { const c = shotCamera(s); c.pos[1] = Math.max(0.5, +f('sheight').value || 5); aimShot(s, c.pos, c.target); render3D(); autosave(); });
@@ -4379,6 +4422,7 @@ function placeCamera() {
     }
     fs.view = { yaw: S3D.yaw, pitch: S3D.pitch, dist: S3D.dist, target: S3D.target.toArray() };
   } else S3D.filmId = null;
+  S3D.figures.forEach(f => f.children.forEach(c => { if (c.isSprite) c.visible = !fs; }));   // film footage has no name tags
   const fov = fs ? lensFov(fs.lens) : 35;
   if (S3D.camera.fov !== fov) { S3D.camera.fov = fov; S3D.camera.updateProjectionMatrix(); }
   const { yaw, pitch, dist, target, camera } = S3D;

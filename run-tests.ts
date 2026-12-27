@@ -1,6 +1,7 @@
 // Opens tests.html in Chrome without a window, waits for the tests to finish, and prints each result.
 const here = new URL(".", import.meta.url).pathname;
-const page = "file://" + here.replaceAll(" ", "%20") + "tests.html";
+const only = Deno.args[0] ? "?only=" + encodeURIComponent(Deno.args[0]) : "";   // ./run-tests.sh "film:" runs just those tests
+const page = "file://" + here.replaceAll(" ", "%20") + "tests.html" + only;
 const port = 9333;
 const profile = await Deno.makeTempDir();
 

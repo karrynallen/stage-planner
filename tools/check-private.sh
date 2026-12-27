@@ -25,7 +25,7 @@ for f in ${(f)"$(git diff --cached --name-only --diff-filter=ACMR)"}; do
   done
   out=$(hit '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}' 'noreply|example\.(com|org)|@media|@page|@license|@keyframes|@import|@font-face|@supports|@container|@layer'); [[ -n "$out" ]] && problems+=("$f: an email address: $out")
   out=$(hit '(\+?1[ .-]?)?\(?[2-9][0-9]{2}\)?[ .-][0-9]{3}[ .-][0-9]{4}\b'); [[ -n "$out" ]] && problems+=("$f: a phone number: $out")
-  out=$(hit '/Users/[A-Za-z]|/home/[a-z]|C:\\\\Users'); [[ -n "$out" ]] && problems+=("$f: a path to someone's home folder: $out")
+  out=$(hit '/Users/[A-Za-z]|/home/[a-z]|C:\\Users' 'github\.com/users/'); [[ -n "$out" ]] && problems+=("$f: a path to someone's home folder: $out")
 done
 if (( ${#problems} )); then
   print -u2 "Not committed: this repo is public, and these look private:"; printf '  %s\n' "${problems[@]}" >&2

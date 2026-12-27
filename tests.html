@@ -2636,15 +2636,60 @@ test('film: turning the 3D view in the Film tab moves that shot\'s camera; in ot
   eq(JSON.stringify(camPos(0)), JSON.stringify(moved), 'not from another tab');
 });
 
+// where a point (in feet on the stage) shows in the 3D view: -1 to 1 across and up is inside the picture
+const onScreen = (x, h, z) => S3(`(() => { const v = new THREE.Vector3(${x}, ${h}, ${z}).project(S3D.camera); return [v.x, v.y, v.z]; })()`);
+const inside = p => Math.abs(p[0]) <= 1 && Math.abs(p[1]) <= 1 && p[2] < 1;
+async function frameSetup() {
+  await freshApp(); set('bpm', 120); set('offset', 0);
+  ['Ava', 'Ben', 'Cara'].forEach(n => app(`addDancer('${n}')`)); app('dancers[0].x = -8; dancers[0].y = 2; dancers[1].x = 0; dancers[1].y = -4; dancers[2].x = 8; dancers[2].y = 4; showCast(); draw()');
+  click('addFormation'); click('tabFilmBtn'); click('addShot'); click('view3dBtn');
+}
+test('film: one click frames who you choose: a close-up on Ava shows her face, not her feet', async () => {
+  await frameSetup();
+  eq([...shotField(0, 'swho').options].map(o => o.textContent).join(', '), 'Everyone, Ava, Ben, Cara');
+  set(shotField(0, 'swho'), String(app('dancers[0].id'))); set(shotField(0, 'ssize'), 'cu'); click(shotField(0, 'sframe'));
+  const t = app('shots[0].view.target'); near(t[0], -8, 0.01, 'looks at Ava'); near(t[2], 2, 0.01);
+  ok(inside(onScreen(-8, 5.2, 2)), 'her face is in the picture'); ok(onScreen(-8, 0, 2)[1] < -1, 'her feet are not');
+  ok(!inside(onScreen(8, 5.2, 4)), 'Cara is out of the picture');
+  eq(app('shots[0].who'), app('dancers[0].id'), 'remembers who');
+});
+test('film: a wide shot of everyone fits them all, head to toe', async () => {
+  await frameSetup(); set(shotField(0, 'ssize'), 'wide'); click(shotField(0, 'sframe'));
+  app('dancers').forEach(d => { ok(inside(onScreen(d.x, 5.5, d.y)), `${d.name}'s head`); ok(inside(onScreen(d.x, 0, d.y)), `${d.name}'s feet`); });
+  const close = app('shots[0].view.dist'); set(shotField(0, 'ssize'), 'ews'); click(shotField(0, 'sframe'));
+  ok(app('shots[0].view.dist') > close, 'extreme wide is farther back');
+  set(shotField(0, 'slens'), '18'); click(shotField(0, 'sframe')); const wideLens = app('shots[0].view.dist');
+  set(shotField(0, 'slens'), '85'); click(shotField(0, 'sframe')); ok(app('shots[0].view.dist') > wideLens * 3, 'a long lens frames them from much farther back');
+});
+test('film: framing follows the angle: from the back, the side, low, high, above and from the floor', async () => {
+  await frameSetup(); const pos = () => app('shotCamera(shots[0]).pos'), tgt = () => app('shots[0].view.target');
+  const frame = a => { set(shotField(0, 'sangle'), a); click(shotField(0, 'sframe')); };
+  frame('front'); ok(pos()[2] > tgt()[2] + 5, 'front: out toward the audience');
+  frame('back'); ok(pos()[2] < tgt()[2] - 5, 'back: from upstage');
+  frame('side'); ok(Math.abs(pos()[0] - tgt()[0]) > 5 && Math.abs(pos()[2] - tgt()[2]) < 1, 'side: from the wings');
+  frame('diagonal'); ok(Math.abs(pos()[0] - tgt()[0]) > 3 && pos()[2] - tgt()[2] > 3, 'diagonal: from a front corner');
+  frame('low'); ok(pos()[1] < tgt()[1] - 0.5, 'low: below, looking up');
+  frame('high'); ok(pos()[1] > tgt()[1] + 3, 'high: above, looking down');
+  frame('bird'); ok(app('shots[0].view.pitch') > 1.3, "bird's eye: straight down");
+  frame('worm'); ok(pos()[1] < 0.6, "worm's eye: on the floor");
+  app('dancers').forEach(d => ok(inside(onScreen(d.x, 3, d.y)), `${d.name} still in the picture`));
+});
+
+test('film: looking through a shot camera, the 3D view has no name tags; other tabs still show them', async () => {
+  await frameSetup(); const tags = () => S3(`[...S3D.figures.values()].map(f => f.children.filter(c => c.isSprite && c.visible).length).reduce((a, b) => a + b, 0)`);
+  eq(tags(), 0, 'no tags in the shot'); click('tabStageBtn'); eq(tags(), 3, 'tags back outside the Film tab');
+});
+
 // ---------- run ----------
 (async () => {
   const lines = []; let failed = 0;
-  for (const t of tests) {
+  const only = new URLSearchParams(location.search).get('only');   // ?only=film: runs just the tests whose names start that way
+  for (const t of only ? tests.filter(t => t.name.startsWith(only)) : tests) {
     window.running = t.name;   // which one, if it gets stuck
     try { await t.fn(); lines.push(`PASS ${t.name}`); }
     catch (e) { failed++; lines.push(`FAIL ${t.name}: ${e.message}`); }
   }
-  lines.push(`RESULT ${tests.length - failed} passed, ${failed} failed`);
+  lines.push(`RESULT ${lines.length - failed} passed, ${failed} failed`);
   document.getElementById('out').textContent = lines.join('\n');
   document.title = failed ? 'FAILED' : 'PASSED';
 })();
