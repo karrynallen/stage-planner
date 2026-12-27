@@ -2822,6 +2822,7 @@ test('film: without shots, the rough cut cannot be saved, and says why', async (
   const at = list.findIndex(t => t.name === (q.get('from') || q.get('after')));
   if (at >= 0) list = list.slice(q.get('from') ? at : at + 1);
   const tell = m => { try { webkit.messageHandlers.log.postMessage(m); } catch (e) {} };   // to the Safari runner, which watches from outside the page
+  tell('TOTAL ' + (only ? tests.filter(t => t.name.startsWith(only)) : tests).length);   // how many the whole run should have
   for (const t of list) {
     window.running = t.name;   // which one, if it gets stuck
     tell('TEST ' + t.name);
