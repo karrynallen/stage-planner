@@ -1,6 +1,6 @@
 #!/bin/zsh
 # Runs tests.html in Safari's engine and prints each result. Give the start of test names (such as "film:") to run only those.
-# A small window opens while it works (about a minute and a half).
+# A small window opens while it works (about a minute and a half). It is silent: the page is muted, and the run stops if it cannot be.
 # Safari's engine sometimes freezes after many music tests in a row (a weakness in Apple's media code, not the app).
 # If a test is stuck for a minute, it starts a fresh window from that test; if the same test freezes twice, it is counted
 # as failed ("FROZE") and the run goes on after it. Every result so far is kept.

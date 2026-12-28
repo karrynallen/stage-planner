@@ -35,6 +35,12 @@ cfg.userContentController.addUserScript(WKUserScript(source: "window.addEventLis
 let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1400, height: 900), styleMask: [.titled], backing: .buffered, defer: false)
 let wv = WKWebView(frame: win.contentView!.bounds, configuration: cfg)
 wv.setValue(false, forKey: "windowOcclusionDetectionEnabled")
+// silent: the page plays music in many tests, and nobody near the computer should hear it (the Mac's own volume is left alone)
+let muteSel = NSSelectorFromString("_setPageMuted:")
+if wv.responds(to: muteSel) {
+  typealias SetMuted = @convention(c) (AnyObject, Selector, UInt) -> Void
+  unsafeBitCast(wv.method(for: muteSel), to: SetMuted.self)(wv, muteSel, 1)   // 1: audio muted
+} else { print("LOG: could not mute the page; stopping so the tests make no sound"); exit(3) }
 win.contentView!.addSubview(wv)
 win.orderFront(nil)
 wv.loadFileURL(url, allowingReadAccessTo: URL(fileURLWithPath: "/"))
