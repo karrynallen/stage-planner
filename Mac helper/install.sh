@@ -10,6 +10,7 @@ sed "s|__APP_FOLDER__|$appdir|" "$here/Stage Planner.applescript" > "$tmp/helper
 rm -rf "$out"
 rm -rf "$HOME/Applications/Stage Planner.app"   # this helper under its old name, built by an earlier run of this script
 osacompile -o "$out" "$tmp/helper.applescript"
+cp "$here/StageMotif.icns" "$out/Contents/Resources/applet.icns"   # the StageMotif app icon
 pl="$out/Contents/Info.plist"; PB=/usr/libexec/PlistBuddy
 $PB -c "Delete :CFBundleIdentifier" "$pl" 2>/dev/null || true
 $PB -c "Add :CFBundleIdentifier string local.stage-planner.opener" "$pl"

@@ -3009,6 +3009,22 @@ test('a dance saved before the app was renamed still opens', async () => {
   eq(app('dancers[0].name'), 'Ava'); eq($('danceName').value, 'Old Show');
 });
 
+test('the StageMotif logo is in the header, the tab icon and the home-screen icon, and screen readers still hear the name', async () => {
+  await freshApp();
+  const logo = D.querySelector('h1 img.logo'); ok(logo, 'a logo in the header'); ok(logo.src.startsWith('data:image/svg+xml'), 'built into the app, so it works offline');
+  await logo.decode(); ok(logo.naturalWidth > 0, 'it draws');
+  ok(logo.getBoundingClientRect().height <= 32, `the header does not grow (${logo.getBoundingClientRect().height}px)`);
+  eq(D.querySelector('h1').textContent.trim(), 'StageMotif', 'the name is still there for screen readers');
+  const icon = D.querySelector('link[rel="icon"]'); ok(icon && icon.href.startsWith('data:image/svg+xml'), 'a tab icon');
+  const touch = D.querySelector('link[rel="apple-touch-icon"]'); ok(touch, 'a home-screen icon');
+  const img = new W.Image(); img.src = touch.href; await img.decode(); eq(img.naturalWidth, 180, 'the home-screen picture is there');
+});
+test('printed pages have the small one-color logo in their headings', async () => {
+  await frameSetup(); W.print = () => {}; click('printShotsBtn');
+  const h2 = D.querySelector('#printArea .ppage h2'); ok(h2, 'a heading');
+  const content = W.getComputedStyle(h2, '::before').content; ok(content.includes('data:image/svg+xml'), `the mark (${content.slice(0, 40)})`);
+});
+
 // ---------- run ----------
 (async () => {
   const lines = []; let failed = 0;
