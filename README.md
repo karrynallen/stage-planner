@@ -4,7 +4,7 @@ A free choreography app that runs in a web browser, with no internet or account 
 
 ## Use it
 
-Use it online at the repo's GitHub Pages site, or download this repo and open `Choreography App.html` in Safari or Chrome. Your work is kept in the browser between visits. Press `?` in the app to see the keyboard shortcuts.
+Use it online at https://stagemotif.com/, or download this repo and open `Choreography App.html` in Safari or Chrome. Your work is kept in the browser between visits. Press `?` in the app to see the keyboard shortcuts.
 
 To open saved dances (`.stageplan` files) with a double-click, run `Mac helper/install.sh` once. It builds a small helper, StageMotif, into `~/Applications` that opens the app in Safari with the dance loaded.
 
