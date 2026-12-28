@@ -1,5 +1,5 @@
--- Stage Planner: opens a double-clicked dance file (.stageplan) in the Choreography App, in Safari.
--- install.sh fills in where the app is and builds this into ~/Applications/Stage Planner.app.
+-- StageMotif: opens a double-clicked dance file (.stageplan) in the app (the file is still called Choreography App.html), in Safari.
+-- install.sh fills in where the app is and builds this into ~/Applications/StageMotif.app.
 property appFolder : "__APP_FOLDER__"
 
 on run

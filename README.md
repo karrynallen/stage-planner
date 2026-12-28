@@ -1,4 +1,4 @@
-# Stage Planner
+# StageMotif
 
 A free choreography app that runs in a web browser, with no internet or account needed. Plan a stage (rectangle or in the round, wings, crossover, audience and aisles, markers and grid), place named and colored dancers in different shapes, add set pieces and props, line them up with layered music tracks counted in 8-counts, and build formations on a timeline with straight, curved, cornered, circle, oval and figure-eight paths. Save dances as files, print one page per formation, export videos and sound files, or share a single page with the app and the dance inside. Design the lighting with light cues (based on Matt Kizer's free Light Lab), and see the dance and the lights in 3D.
 
@@ -6,7 +6,7 @@ A free choreography app that runs in a web browser, with no internet or account 
 
 Use it online at the repo's GitHub Pages site, or download this repo and open `Choreography App.html` in Safari or Chrome. Your work is kept in the browser between visits. Press `?` in the app to see the keyboard shortcuts.
 
-To open saved dances (`.stageplan` files) with a double-click, run `Mac helper/install.sh` once. It builds a small helper, Stage Planner, into `~/Applications` that opens the app in Safari with the dance loaded.
+To open saved dances (`.stageplan` files) with a double-click, run `Mac helper/install.sh` once. It builds a small helper, StageMotif, into `~/Applications` that opens the app in Safari with the dance loaded.
 
 ## Tests
 

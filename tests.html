@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Choreography App tests</title>
+<title>StageMotif tests</title>
 <style>
   body { font-family:-apple-system, system-ui, sans-serif; margin:20px; }
   iframe { width:1200px; height:800px; border:1px solid #ccc; }
@@ -10,7 +10,7 @@
 </style>
 </head>
 <body>
-<h1>Choreography App tests</h1>
+<h1>StageMotif tests</h1>
 <pre id="out">running…</pre>
 <iframe id="app"></iframe>
 
@@ -2995,6 +2995,18 @@ test('film: the equipment list has each location\'s set pieces and props', async
   set(locField(0, 'lprops').querySelector('input'), true); set(locField(1, 'lextra'), 'Picnic blanket');
   click('printKit'); const t = kitText();
   ok(/Box[^|]*Studio/.test(t), `the box, for the studio: ${t}`); ok(/Picnic blanket[^|]*Park/.test(t), 'the blanket, for the park');
+});
+
+test('the app is called StageMotif', async () => {
+  await freshApp(); eq(D.title, 'StageMotif'); eq(D.querySelector('h1').textContent.trim(), 'StageMotif');
+});
+test('a dance saved before the app was renamed still opens', async () => {
+  await freshApp();
+  const old = { app: 'stage-planner', version: 1, savedAt: '2026-11-01T10:00:00.000Z', settings: { danceName: 'Old Show', w: '40', d: '30' }, shape: 'rect',
+    dancers: [{ id: 1, name: 'Ava', x: 2, y: -3, color: '#d9534f', shape: 'circle' }], nextId: 2, props: [], nextPropId: 1, formations: [], nextFormationId: 1, tracks: [] };
+  await openFile(JSON.stringify(old), 'Old Show.stageplan');
+  await waitFor(() => app('dancers.length') === 1);
+  eq(app('dancers[0].name'), 'Ava'); eq($('danceName').value, 'Old Show');
 });
 
 // ---------- run ----------

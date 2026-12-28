@@ -1,13 +1,14 @@
 #!/bin/zsh
-# Builds the Stage Planner helper into ~/Applications and makes it the app that opens dance files (.stageplan).
+# Builds the StageMotif helper into ~/Applications and makes it the app that opens dance files (.stageplan).
 set -e
 here="${0:A:h}"
 appdir="${here:h}/"
-out="$HOME/Applications/Stage Planner.app"
+out="$HOME/Applications/StageMotif.app"
 tmp="$(mktemp -d)"
 mkdir -p "$HOME/Applications"
 sed "s|__APP_FOLDER__|$appdir|" "$here/Stage Planner.applescript" > "$tmp/helper.applescript"
 rm -rf "$out"
+rm -rf "$HOME/Applications/Stage Planner.app"   # this helper under its old name, built by an earlier run of this script
 osacompile -o "$out" "$tmp/helper.applescript"
 pl="$out/Contents/Info.plist"; PB=/usr/libexec/PlistBuddy
 $PB -c "Delete :CFBundleIdentifier" "$pl" 2>/dev/null || true
