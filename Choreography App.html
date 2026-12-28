@@ -99,6 +99,13 @@
   .ppage .fnhead { font-size:13px; margin:12px 0 2px; text-transform:none; letter-spacing:0; color:#1f2430; }
   .ppage table.fnotes td { height:18px; }
   .ppage .backup { font-weight:600; font-size:12px; margin-top:8px; }
+  .ppage .kitcols { columns:2; column-gap:28px; }
+  .ppage .kitgroup { break-inside:avoid; margin-bottom:10px; }
+  .ppage .kitgroup h3 { font-size:13px; margin:4px 0 2px; text-transform:none; letter-spacing:0; color:#1f2430; border-bottom:1px solid #d6d9e0; padding-bottom:2px; }
+  .ppage .kitrow { display:grid; grid-template-columns:18px 1fr 110px; gap:6px; align-items:baseline; font-size:12px; padding:3px 0; border-bottom:1px solid #eef0f3; }
+  .ppage .kitnote { color:#4b5160; }
+  .ppage .whobrings { color:#6b7280; border-bottom:1px solid #9aa0ab; font-size:11px; }
+  .ppage .kitrow .blank { display:inline-block; width:80%; border-bottom:1px solid #9aa0ab; height:12px; }
   #shootBox .shoothead { font-size:13px; margin:14px 0 2px; }
   #shootCount { font-weight:400; color:var(--muted, #6b7280); font-size:12px; margin-left:6px; }
   #shootList .spot { margin:6px 0 10px; }
@@ -456,6 +463,7 @@
     <p class="hint">When and where you film. The shoot schedule plans each day place by place and camera spot by camera spot, with times, breaks and who is needed.</p>
     <ul id="dayList"></ul>
     <button class="btn light" id="addDay">Add a shoot day</button>
+    <button class="btn light" id="printKit" title="Print or save a PDF of the equipment list, a checklist of what to bring">Print the equipment list</button>
     <button class="btn light" id="printSchedule" title="Print or save a PDF of the shoot schedule, one page a day">Print the shoot schedule</button>
     <div id="shootBox" hidden>
       <h3 class="shoothead">Shooting order <span id="shootCount"></span></h3>
@@ -4453,6 +4461,46 @@ function printSchedule() {
     <p class="backup">Before anyone leaves: back up every card to two drives, and check that both copies play.</p></section>`).join('');
   window.print();
 }
+// ---------- equipment list ----------
+// what to bring: the basics every shoot needs, the gear the chosen camera moves and angles need, and each location's set pieces
+function kitList() {
+  const ns = test => shots.map((s, i) => test(s) ? i + 1 : 0).filter(Boolean), says = list => list.length ? `for ${list.map(n => `Shot ${n}`).join(', ')}` : '';
+  const lenses = [...new Set(shots.map(s => s.lens || 35))].sort((a, b) => a - b);
+  const zooms = shots.filter(s => s.move === 'zoomIn' || s.move === 'zoomOut').map(s => moveBy(s));
+  const allLens = [...new Set([...lenses, ...zooms])].sort((a, b) => a - b);
+  const camera = [
+    ['Camera', 'with a spare if you can borrow one'],
+    ['Lenses', allLens.length ? `${allLens.map(l => `${l} mm`).join(', ')}${allLens.length > 1 ? `, or a zoom lens from ${allLens[0]} to ${allLens[allLens.length - 1]} mm` : ''}` : '35 mm'],
+    ['Tripod with a smooth head', 'for still shots, pans and tilts'],
+  ];
+  const gear = [
+    ['Slider, track or dolly', ns(s => ['dollyIn', 'dollyOut', 'track'].includes(s.move))],
+    ['Gimbal or track that can circle', ns(s => s.move === 'circle')],
+    ['Crane, jib or a tall stand', ns(s => ['craneUp', 'craneDown'].includes(s.move))],
+    ['Gimbal or shoulder rig', ns(s => s.move === 'handheld')],
+    ['Ladder or high stand, with someone to hold it', ns(s => s.angle === 'bird' || s.angle === 'high')],
+    ['Low mount, beanbag or small tripod for the floor', ns(s => s.angle === 'worm' || s.angle === 'low')],
+  ].filter(([, list]) => list.length).map(([item, list]) => [item, says(list)]);
+  const songs = tracks.map(t => String(t.name || '').replace(/\.[^.]+$/, '')).filter(Boolean);
+  const groups = [
+    ['Camera', [...camera, ...gear]],
+    ['Cards, power and backups', [['Memory cards', 'at least two, empty'], ['Batteries and chargers', 'charged the night before'], ['Two drives for backups', 'and a laptop or card reader'], ['Slate or phone to mark takes', '']]],
+    ['Music', [['Speaker', 'loud enough to dance to'], ['Phone or laptop with the music', songs.length ? songs.join(', ') : '']]],
+    ['Light and power', [['Lights', ''], ['Light stands and sandbags', ''], ['Tape', 'gaffer tape, and spike tape to mark spots'], ['Extension cords and a power strip', '']]],
+    ['Floor and safety', [['Dance floor or marley', 'if the floor is not safe to dance on'], ['First aid kit', ''], ['Water and snacks', '']]],
+  ];
+  const sets = locations.length ? locations.flatMap(l => setPieces(l).map(p => [p, `for ${l.name || 'Unnamed place'}`])) : props.map(p => [p.label || p.kind, '']);
+  if (sets.length) groups.push(['Set pieces and props', sets]);
+  groups.push(['Costumes', [['Costumes', 'and spares, with what each dancer wears written down'], ['', '']]]);
+  return groups;
+}
+function printKit() {
+  if (playing) togglePlay();
+  const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  $('printArea').innerHTML = `<section class="ppage kitpage"><header><h2>${esc($('danceName').value)}: Equipment list</h2><div class="pmeta">Tick each thing as it is packed, and write who brings it</div></header>
+    <div class="kitcols">${kitList().map(([g, rows]) => `<div class="kitgroup"><h3>${esc(g)}</h3>${rows.map(([item, note]) => `<div class="kitrow"><span class="tick"></span><span class="kititem">${item ? `<b>${esc(item)}</b>` : '<span class="blank"></span>'}${note ? ` <span class="kitnote">${esc(note)}</span>` : ''}</span><span class="whobrings">Who: </span></div>`).join('')}</div>`).join('')}</div></section>`;
+  window.print();
+}
 const setPieces = l => [...props.filter(p => l.props.includes(p.id)).map(p => p.label || p.kind), ...(l.extra || '').split('\n').map(x => x.trim()).filter(Boolean)];
 function showShots() {
   const list = $('shotList'); list.innerHTML = '';
@@ -4530,6 +4578,7 @@ $('printShotsBtn').onclick = printStoryboard;
 $('addLoc').onclick = addLocation;
 $('addDay').onclick = addShootDay;
 $('printSchedule').onclick = printSchedule;
+$('printKit').onclick = printKit;
 const cutLength = () => shots.length ? Math.max(0, shotsEnd() - shots[0].time) : 0;
 // the rough cut: the shots one after another through their cameras, with the music
 $('watchCut').onclick = () => {

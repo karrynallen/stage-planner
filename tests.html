@@ -2972,6 +2972,31 @@ test('film: with no shoot days set, the schedule is one day with everything', as
   eq(b.filter(x => x.startsWith('Establishing shots')).length, 2, 'establishing shots at each place');
 });
 
+const kitRows = () => [...D.querySelectorAll('#printArea .kitpage .kitrow')];
+const kitText = () => kitRows().map(r => r.textContent).join(' | ');
+test('film: the equipment list is a checklist with a box and a line for who brings each thing', async () => {
+  await frameSetup(); W.print = () => {}; await upload([2, 'Opening song.wav']);
+  ok($('printKit'), 'a print button'); click('printKit');
+  ok(kitRows().length > 8, 'many rows'); ok(kitRows().every(r => r.querySelector('.tick') && r.querySelector('.whobrings')), 'each has a box and a who-brings line');
+  ['Tripod with a smooth head', 'Memory cards', 'Batteries and chargers', 'Two drives', 'Speaker', 'Opening song', 'Lights', 'Tape', 'Extension cords', 'Dance floor or marley', 'First aid', 'Costumes', '35 mm']
+    .forEach(w => ok(kitText().includes(w), `has "${w}"`));
+  ok(!kitText().includes('Slider') && !kitText().includes('Gimbal'), 'no moving-camera gear when every shot is still');
+});
+test('film: the equipment list adds the gear the camera moves need, with the shots that need it', async () => {
+  await frameSetup(); W.print = () => {};
+  for (let i = 1; i < 4; i++) { app('seek(shotsEnd())'); click('addShot'); }
+  set(shotField(1, 'smove'), 'dollyIn'); set(shotField(2, 'smove'), 'handheld'); set(shotField(3, 'sangle'), 'bird'); set(shotField(3, 'slens'), '24');
+  click('printKit'); const t = kitText();
+  ok(/Slider, track or dolly[^|]*Shot 2/.test(t), t); ok(/Gimbal[^|]*Shot 3/.test(t), 'gimbal for handheld');
+  ok(/Ladder[^|]*Shot 4/.test(t), 'a ladder for the shot from above'); ok(t.includes('24 mm') && t.includes('35 mm'), 'every lens the shots use');
+});
+test('film: the equipment list has each location\'s set pieces and props', async () => {
+  await locSetup(); W.print = () => {};
+  set(locField(0, 'lprops').querySelector('input'), true); set(locField(1, 'lextra'), 'Picnic blanket');
+  click('printKit'); const t = kitText();
+  ok(/Box[^|]*Studio/.test(t), `the box, for the studio: ${t}`); ok(/Picnic blanket[^|]*Park/.test(t), 'the blanket, for the park');
+});
+
 // ---------- run ----------
 (async () => {
   const lines = []; let failed = 0;
